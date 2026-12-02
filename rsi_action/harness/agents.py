@@ -217,10 +217,24 @@ Respond with JSON matching this exact structure:
 {current_code}
 ```
 
+## Exact `repr_dict` Contract Passed to `custom_input_transform(repr_dict, cfg)` and `CustomBackbone.forward(repr_dict)`
+- `repr_dict["state_tensor"]`: float Tensor `[B, T_past, D_s]` or `None`
+- `repr_dict["state_mask"]`: bool Tensor `[B, T_past]` or `None`
+- `repr_dict["poly_tokens"]`: float Tensor `[B, N_poly, P, D_p]` or `None` (first `xy = poly_tokens[..., :2]`)
+- `repr_dict["poly_mask"]`: bool Tensor `[B, N_poly, P]` or `None`
+- `repr_dict["vision_tensor"]`: float Tensor `[B, V, 3, H_img, W_img]` or `None`
+- `repr_dict["context_vec"]`: float Tensor `[B, D_ctx]` (any global vector features added by `custom_input_transform` can be concatenated onto `repr_dict["context_vec"]`!)
+- `repr_dict["frame_transform"]`: dict of frame transform tensors (DO NOT modify `frame_transform`)
+- Additionally, `CustomBackbone.forward(repr_dict)` receives `repr_dict["pre_encoded"]` containing:
+  - `ctx_tok`: `[B, H]`, `state_seq_h`: `[B, T_past, H]` or `None`, `state_pooled`: `[B, H]`,
+  - `poly_toks`: `[B, N_poly, H]` or `None`, `poly_valid`: `[B, N_poly]` bool or `None`, `poly_pooled`: `[B, H]` or `None`,
+  - `vis_toks`: `[B, N_vis_patches, H]` or `None`, `vis_pooled`: `[B, H]` or `None`,
+  and MUST return `{"latent": Tensor[B, H], "tokens": Tensor[B, L, H]}`.
+
 ## Architectural / Representation Specification to Implement
 {specification}
 
-Write the complete updated Python file `{target_file}` inside a single ```python ... ``` block.
+Keep your implementation concise (<120 lines), vectorized, and fast. Write the complete updated Python file `{target_file}` inside a single ```python ... ``` block.
 Make sure both `custom_input_transform` and `CustomBackbone` remain defined and importable even if only one was modified.
 """
         for attempt in range(3):
