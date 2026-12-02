@@ -153,6 +153,7 @@ class LLMClient:
         cmd = [
             self.agent_bin,
             "-p",
+            "--trust",
             "--mode",
             "ask",
             combined_prompt,
