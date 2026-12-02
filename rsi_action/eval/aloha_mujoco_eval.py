@@ -37,17 +37,18 @@ def evaluate_checkpoint_in_aloha_sim(
     metadata_path: str | Path,
     num_episodes: int = 20,
     max_steps: int = 400,
-    replan_every: int = 10,
+    replan_every: int = 25,
     seed_start: int = 1000,
     save_filmstrip_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Roll out a single trained ActionPolicyModel checkpoint in MuJoCo AlohaTransferCube-v0."""
     import gymnasium as gym
     import gym_aloha  # noqa: F401
-    from rsi_action.data.schema import CanonicalActionBatch
+    from rsi_action.data.schema import CanonicalActionBatch, CanonicalActionDataset
     from workspace_template.train import ActionPolicyModel
 
-    meta = json.loads(Path(metadata_path).read_text())
+    meta_file = Path(metadata_path)
+    meta = json.loads(meta_file.read_text())
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = payload["config"]
     state_dict = payload["state_dict"]
@@ -70,24 +71,33 @@ def evaluate_checkpoint_in_aloha_sim(
         dt=dt,
     ).to(device)
 
-    # Materialize any LazyLinear layers with a dummy batch before loading state_dict
-    dummy_batch = CanonicalActionBatch(
-        sample_id=["init"],
-        actions=torch.zeros(1, t_fut, 14, device=device),
-        action_mask=torch.ones(1, t_fut, dtype=torch.bool, device=device),
-        state_seq=torch.zeros(1, t_past, 14, device=device),
-        state_mask=torch.ones(1, t_past, dtype=torch.bool, device=device),
-        images={"top": torch.zeros(1, 1, 3, img_h, img_w, dtype=torch.uint8, device=device)},
-        ego_kinematics={
-            "pos0": torch.zeros(1, 14, device=device),
-            "vel0": torch.zeros(1, 14, device=device),
-            "speed0": torch.zeros(1, device=device),
-        },
-        dt=dt,
-    )
-    with torch.no_grad():
-        _ = model.forward_eval(dummy_batch)
-    model.load_state_dict(state_dict, strict=False)
+    # Materialize LazyLinear & any custom first-batch feature normalizers using exact train seed batch
+    cache_dir = meta_file.parent
+    if (cache_dir / "train.npz").exists():
+        train_ds = CanonicalActionDataset(cache_dir, "train")
+        seed = int(cfg.get("training", {}).get("seed", 42))
+        bsz = int(cfg.get("training", {}).get("batch_size", 64))
+        init_batch = next(iter(train_ds.make_loader(batch_size=bsz, shuffle=True, seed=seed))).to(device)
+        with torch.no_grad():
+            _ = model.forward_eval(init_batch)
+    else:
+        dummy_batch = CanonicalActionBatch(
+            sample_id=["init"],
+            actions=torch.zeros(1, t_fut, 14, device=device),
+            action_mask=torch.ones(1, t_fut, dtype=torch.bool, device=device),
+            state_seq=torch.zeros(1, t_past, 14, device=device),
+            state_mask=torch.ones(1, t_past, dtype=torch.bool, device=device),
+            images={"top": torch.zeros(1, 1, 3, img_h, img_w, dtype=torch.uint8, device=device)},
+            ego_kinematics={
+                "pos0": torch.zeros(1, 14, device=device),
+                "vel0": torch.zeros(1, 14, device=device),
+                "speed0": torch.zeros(1, device=device),
+            },
+            dt=dt,
+        )
+        with torch.no_grad():
+            _ = model.forward_eval(dummy_batch)
+    model.load_state_dict(state_dict, strict=True)
     model.eval()
 
     env = gym.make("gym_aloha/AlohaTransferCube-v0", obs_type="pixels_agent_pos")
@@ -245,8 +255,7 @@ def run_campaign_closed_loop_eval(
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
         env["MUJOCO_GL"] = "egl"
-        py_paths = [str(wt), str(repo_root)] if wt.exists() else [str(repo_root)]
-        env["PYTHONPATH"] = ":".join(py_paths)
+        env["PYTHONPATH"] = str(wt) if wt.exists() else str(repo_root)
 
         cmd = [
             sys.executable,
@@ -286,7 +295,7 @@ def main() -> None:
     parser.add_argument("--ckpt", required=True)
     parser.add_argument("--metadata", required=True)
     parser.add_argument("--num-episodes", type=int, default=20)
-    parser.add_argument("--replan-every", type=int, default=10)
+    parser.add_argument("--replan-every", type=int, default=25)
     parser.add_argument("--output-json", required=True)
     parser.add_argument("--filmstrip", default=None)
     args = parser.parse_args()
