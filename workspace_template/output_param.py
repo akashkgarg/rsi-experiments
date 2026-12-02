@@ -356,15 +356,17 @@ class ActionOutputHead(nn.Module):
             if gt_rel.shape[-1] >= 2:
                 gt_rel[..., :2] = gt_rel[..., :2] - ft["pos0_local"][:, None, :].float()
 
-            # Least-squares projection of masked ground-truth trajectory onto Chebyshev basis
-            basis = build_chebyshev_basis(self.horizon, self.basis_degree, z.device, torch.float32)  # [M, T]
-            # Solve ridge regression per sample: B^T W B c = B^T W y
-            bt = basis.T  # [T, M]
-            w = action_mask.float().unsqueeze(-1)  # [B, T, 1]
-            btw = (bt.unsqueeze(0) * w).transpose(1, 2)  # [B, M, T]
-            gram = torch.matmul(btw, bt.unsqueeze(0)) + 1e-3 * torch.eye(self.basis_degree, device=z.device).unsqueeze(0)
-            rhs = torch.matmul(btw, gt_rel)  # [B, M, D]
-            x1 = torch.linalg.solve(gram, rhs).reshape(bsz, self.fm_dim).to(z.dtype)
+            # Least-squares projection of masked ground-truth trajectory onto Chebyshev basis (strictly fp32)
+            with torch.amp.autocast(device_type=z.device.type, enabled=False):
+                basis = build_chebyshev_basis(self.horizon, self.basis_degree, z.device, torch.float32)  # [M, T]
+                bt = basis.T.float()  # [T, M]
+                w = action_mask.float().unsqueeze(-1)  # [B, T, 1]
+                btw = (bt.unsqueeze(0) * w).transpose(1, 2).float()  # [B, M, T]
+                gram = torch.matmul(btw, bt.unsqueeze(0)) + 1e-3 * torch.eye(
+                    self.basis_degree, device=z.device, dtype=torch.float32
+                ).unsqueeze(0)
+                rhs = torch.matmul(btw, gt_rel.float())  # [B, M, D]
+                x1 = torch.linalg.solve(gram.float(), rhs.float()).reshape(bsz, self.fm_dim).to(z.dtype)
 
             x0 = torch.randn_like(x1) * 0.5
             tau = torch.rand(bsz, device=z.device, dtype=z.dtype)

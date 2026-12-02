@@ -204,7 +204,7 @@ class ActionBackbone(nn.Module):
                 batch_first=True,
                 norm_first=True,
             )
-            self.transformer = nn.TransformerEncoder(enc_layer, num_layers=self.num_layers)
+            self.transformer = nn.TransformerEncoder(enc_layer, num_layers=self.num_layers, enable_nested_tensor=False)
             self.cls_token = nn.Parameter(torch.randn(1, 1, h) * 0.02)
 
         elif self.backbone_type == "perceiver_cross_attn":
@@ -221,7 +221,7 @@ class ActionBackbone(nn.Module):
                 batch_first=True,
                 norm_first=True,
             )
-            self.self_blocks = nn.TransformerEncoder(enc_layer, num_layers=self.num_layers)
+            self.self_blocks = nn.TransformerEncoder(enc_layer, num_layers=self.num_layers, enable_nested_tensor=False)
 
         elif self.backbone_type == "custom":
             self.custom_backbone = CustomBackbone(cfg, h)
