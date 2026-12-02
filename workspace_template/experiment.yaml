@@ -1,0 +1,54 @@
+representation:
+  ego_center_origin: true
+  ego_se2_align: false
+  state_features: pos_only
+  num_fourier_bands: 4
+  polyline_features: none
+  top_k_map_polylines: 64
+  camera_mode: none
+  image_crop_top_frac: 0.0
+  image_scale: 1.0
+  kinematic_noise_std: 0.0
+  se2_aug_deg: 0.0
+
+architecture:
+  backbone_type: mlp
+  hidden_dim: 256
+  num_layers: 3
+  num_heads: 8
+  dropout: 0.1
+  fusion_mode: concat
+  vision_backbone: tiny_cnn
+  pretrained_vision: true
+  num_latents: 16
+
+output_param:
+  param_type: direct_xy
+  num_modes: 6
+  basis_degree: 10
+  wta_inner_param: chebyshev_basis
+  cls_loss_weight: 0.2
+  flow_steps: 10
+  wheelbase_m: 2.85
+
+loss:
+  loss_type: huber
+  huber_delta: 1.0
+  horizon_decay_gamma: 1.0
+  vel_loss_weight: 0.0
+  acc_loss_weight: 0.0
+  fde_loss_weight: 0.0
+
+training:
+  seed: 42
+  bf16: true
+  batch_size: 64
+  epochs: 50
+  lr: 0.001
+  weight_decay: 0.0001
+  grad_clip: 2.0
+  warmup_frac: 0.1
+  optimizer: adamw
+  beta2: 0.99
+  eval_every_epochs: 5
+  max_wall_seconds: 180.0
