@@ -96,6 +96,18 @@ class WorktreeManager:
         parent_ref = self.branch_name(campaign, parent_exp_id) if parent_exp_id else "HEAD"
 
         with self._git_lock:
+            # Remove any existing worktree (even at a previous path) holding this branch
+            wt_list = self._git(["worktree", "list", "--porcelain"])
+            cur_wt: str | None = None
+            for line in wt_list.splitlines():
+                if line.startswith("worktree "):
+                    cur_wt = line[len("worktree ") :].strip()
+                elif line.startswith("branch ") and line.endswith(f"refs/heads/{branch}") and cur_wt:
+                    subprocess.run(
+                        ["git", "worktree", "remove", "--force", cur_wt],
+                        cwd=str(self.repo_root),
+                        capture_output=True,
+                    )
             if wt_path.exists():
                 subprocess.run(
                     ["git", "worktree", "remove", "--force", str(wt_path)],
@@ -104,11 +116,16 @@ class WorktreeManager:
                 )
                 shutil.rmtree(wt_path, ignore_errors=True)
             subprocess.run(
+                ["git", "worktree", "prune"],
+                cwd=str(self.repo_root),
+                capture_output=True,
+            )
+            subprocess.run(
                 ["git", "branch", "-D", branch],
                 cwd=str(self.repo_root),
                 capture_output=True,
             )
-            self._git(["worktree", "add", "-b", branch, str(wt_path), parent_ref])
+            self._git(["worktree", "add", "-B", branch, str(wt_path), parent_ref])
 
         cfg_file = wt_path / "workspace_template" / "experiment.yaml"
         parent_cfg = yaml.safe_load(cfg_file.read_text())
