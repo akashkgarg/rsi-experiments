@@ -92,6 +92,7 @@ class LLMClient:
         ).rstrip("/")
         self.timeout_s = timeout_s
         self.agent_bin = shutil.which("agent") or "/home/builder/.local/bin/agent"
+        self.cli_model = os.environ.get("RSI_CLI_MODEL", "claude-sonnet-5-5-high")
         self._http_disabled_reason: str | None = None
 
     def _resolve_gateway_token(self) -> str | None:
@@ -156,6 +157,8 @@ class LLMClient:
             "--trust",
             "--mode",
             "ask",
+            "--model",
+            self.cli_model,
             combined_prompt,
         ]
         # Run in /tmp so the ask-mode CLI doesn't waste time indexing large workspace artifacts
