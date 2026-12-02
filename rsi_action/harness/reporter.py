@@ -185,7 +185,18 @@ def _plot_rollout_gallery(
         ax_tr.set_xlabel("Longitudinal X (m)")
         if col == 0:
             ax_tr.set_ylabel("Lateral Y (m)")
-        ax_tr.axis("equal")
+        # Focus viewport on ego trajectory region rather than distant map polylines
+        focus_pts = [gt_xy, b_xy] + [champ_preds[s_idx, k, vi, :2] for k in range(k_modes)]
+        if ds.state_seq is not None:
+            focus_pts.append(past_xy)
+        all_xy = np.concatenate(focus_pts, axis=0)
+        x_min, y_min = all_xy.min(axis=0) - 8.0
+        x_max, y_max = all_xy.max(axis=0) + 8.0
+        span = max(x_max - x_min, y_max - y_min, 20.0)
+        cx, cy = 0.5 * (x_min + x_max), 0.5 * (y_min + y_max)
+        ax_tr.set_xlim(cx - 0.5 * span, cx + 0.5 * span)
+        ax_tr.set_ylim(cy - 0.5 * span, cy + 0.5 * span)
+        ax_tr.set_aspect("equal", adjustable="box")
         ax_tr.grid(True, alpha=0.25)
         if col == 0:
             ax_tr.legend(fontsize=7.5, loc="best")
