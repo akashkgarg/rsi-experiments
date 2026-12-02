@@ -123,12 +123,16 @@ class RSICampaignOrchestrator:
             if not (self.data_dir / f"{split}.npz").exists():
                 continue
             ds = CanonicalActionDataset(self.data_dir, split)
-            t_fut = ds.actions.shape[1]
+            n_s, t_fut, d_act = ds.actions.shape
             pos0 = ds.ego_kinematics["pos0"].numpy()
             vel0 = ds.ego_kinematics["vel0"].numpy()
             t_grid = (np.arange(1, t_fut + 1, dtype=np.float32) * ds.dt)[None, :, None]
-            cv_pred = (pos0[:, None, :] + vel0[:, None, :] * t_grid)[:, None, :, :]  # [N, 1, T, 2]
-            probs = np.ones(( len(ds), 1 ), dtype=np.float32)
+            cv_raw = pos0[:, None, :] + vel0[:, None, :] * t_grid
+            if cv_raw.shape[-1] < d_act:
+                pad = np.zeros((n_s, t_fut, d_act - cv_raw.shape[-1]), dtype=np.float32)
+                cv_raw = np.concatenate([cv_raw, pad], axis=-1)
+            cv_pred = cv_raw[:, None, :, :d_act]  # [N, 1, T, D_act]
+            probs = np.ones((len(ds), 1), dtype=np.float32)
             np.savez_compressed(out_dir / f"{split}_predictions.npz", pred_trajs=cv_pred, mode_probs=probs)
             metrics_by_split[split] = evaluate_predictions(
                 cv_pred, ds.actions.numpy(), ds.action_mask.numpy(), dt=ds.dt, mode_probs=probs
@@ -460,6 +464,35 @@ class RSICampaignOrchestrator:
             )
             for takeaway in critique.get("wave_takeaways", [])[:3]:
                 print(f"  * {takeaway}", flush=True)
+
+        # Optional post-campaign closed-loop physics simulator evaluation (e.g. MuJoCo AlohaTransferCube-v0)
+        if self.profile.get("dataset_name") == "aloha_sim_transfer_cube":
+            try:
+                from rsi_action.eval.aloha_mujoco_eval import run_campaign_closed_loop_eval
+
+                print(
+                    f"\n[Closed-Loop MuJoCo Eval] Rolling out w0_neural_baseline vs {champion.exp_id} in AlohaTransferCube-v0...",
+                    flush=True,
+                )
+                cl_res = run_campaign_closed_loop_eval(
+                    repo_root=self.repo_root,
+                    data_dir=self.data_dir,
+                    run_dir=self.run_dir,
+                    report_dir=self.report_dir,
+                    baseline_exp_id=base_id,
+                    champion_exp_id=champion.exp_id,
+                    num_episodes=20,
+                    gpu_id=self.gpu_pool.gpu_ids[0],
+                )
+                for k, v in cl_res.get("policies", {}).items():
+                    print(
+                        f"  * {k} ({v.get('exp_id')}): touch={v['touch_rate']*100:.0f}% "
+                        f"lift={v['lift_rate']*100:.0f}% handoff={v['transfer_contact_rate']*100:.0f}% "
+                        f"SUCCESS={v['success_rate']*100:.0f}% (mean_max_reward={v['mean_max_reward']:.2f}/4.0)",
+                        flush=True,
+                    )
+            except Exception as sim_exc:
+                print(f"  [Closed-Loop MuJoCo Eval Warning] {sim_exc}", flush=True)
 
         report_summary = generate_campaign_report(
             campaign_name=self.campaign_name,

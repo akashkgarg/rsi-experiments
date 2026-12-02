@@ -14,6 +14,7 @@ dependencies = [
     "pyyaml>=6.0.1",
     "matplotlib>=3.9.0",
     "pyarrow>=17.0.0",
+    "gym-aloha>=0.1.5",
     "pytest>=8.2.0",
 ]
 

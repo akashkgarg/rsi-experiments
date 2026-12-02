@@ -7,6 +7,10 @@ import json
 from pathlib import Path
 
 from rsi_action.data.generic_folder import prepare_generic_dataset
+from rsi_action.data.lerobot_manipulator import (
+    prepare_aloha_transfer_cube,
+    prepare_libero_spatial,
+)
 from rsi_action.data.profiler import profile_dataset
 from rsi_action.data.waymo_e2e import prepare_waymo_e2e
 from rsi_action.data.waymo_motion import prepare_waymo_motion
@@ -21,7 +25,11 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_prep = sub.add_parser("prepare-data", help="Download or ingest a dataset into canonical cache")
-    p_prep.add_argument("--dataset", choices=["waymo_motion", "waymo_e2e", "custom"], required=True)
+    p_prep.add_argument(
+        "--dataset",
+        choices=["waymo_motion", "waymo_e2e", "aloha_transfer_cube", "libero_spatial", "custom"],
+        required=True,
+    )
     p_prep.add_argument("--source", default=None, help="Path to custom dataset dir/file when --dataset custom")
     p_prep.add_argument("--cache-dir", required=True, help="Output canonical cache directory")
     p_prep.add_argument("--force", action="store_true")
@@ -44,6 +52,10 @@ def main() -> None:
             out = prepare_waymo_motion(args.cache_dir, force=args.force)
         elif args.dataset == "waymo_e2e":
             out = prepare_waymo_e2e(args.cache_dir, force=args.force)
+        elif args.dataset == "aloha_transfer_cube":
+            out = prepare_aloha_transfer_cube(args.cache_dir, force=args.force)
+        elif args.dataset == "libero_spatial":
+            out = prepare_libero_spatial(args.cache_dir, force=args.force)
         else:
             if not args.source:
                 raise SystemExit("--source is required when --dataset custom")

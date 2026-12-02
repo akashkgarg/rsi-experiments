@@ -39,7 +39,8 @@ def profile_dataset(cache_dir: str | Path) -> dict[str, Any]:
         last_idx = valid_idx[-1]
         endpoint_list.append(actions[i, last_idx])
         if d_act >= 2 and len(valid_idx) >= 3:
-            traj = actions[i, : last_idx + 1, :2]
+            coord_space = str(train_ds.metadata.get("coord_space", "se2_planar"))
+            traj = actions[i, : last_idx + 1, :2] if coord_space == "se2_planar" else actions[i, : last_idx + 1]
             diffs = np.diff(traj, axis=0)
             seg_len = np.linalg.norm(diffs, axis=-1)
             path_lengths.append(float(seg_len.sum()))
@@ -47,10 +48,11 @@ def profile_dataset(cache_dir: str | Path) -> dict[str, Any]:
             vel_norms.extend(np.linalg.norm(vels, axis=-1).tolist())
             accs = np.diff(vels, axis=0) / max(dt, 1e-4)
             acc_norms.extend(np.linalg.norm(accs, axis=-1).tolist())
-            yaw_0 = np.arctan2(diffs[0, 1], diffs[0, 0] + 1e-8)
-            yaw_end = np.arctan2(diffs[-1, 1], diffs[-1, 0] + 1e-8)
-            dyaw = np.arctan2(np.sin(yaw_end - yaw_0), np.cos(yaw_end - yaw_0))
-            heading_changes.append(float(np.abs(dyaw)))
+            if coord_space == "se2_planar":
+                yaw_0 = np.arctan2(diffs[0, 1], diffs[0, 0] + 1e-8)
+                yaw_end = np.arctan2(diffs[-1, 1], diffs[-1, 0] + 1e-8)
+                dyaw = np.arctan2(np.sin(yaw_end - yaw_0), np.cos(yaw_end - yaw_0))
+                heading_changes.append(float(np.abs(dyaw)))
 
     endpoints = np.stack(endpoint_list, axis=0) if endpoint_list else np.zeros((1, d_act))
 
@@ -99,15 +101,16 @@ def profile_dataset(cache_dir: str | Path) -> dict[str, Any]:
                 info["class_distribution"] = {str(int(u)): int(c) for u, c in zip(uniq, counts)}
             modalities["context"][cname] = info
 
-    # Constant-velocity analytical baseline on val split for immediate reference
+    # Constant-velocity / zero-hold analytical baseline on val split for immediate reference
     cv_ade_list = []
     cv_fde_list = []
     if "pos0" in val_ds.ego_kinematics and "vel0" in val_ds.ego_kinematics and d_act >= 2:
-        pos0 = val_ds.ego_kinematics["pos0"].numpy()  # [N_val, 2]
-        vel0 = val_ds.ego_kinematics["vel0"].numpy()  # [N_val, 2]
+        pos0 = val_ds.ego_kinematics["pos0"].numpy()  # [N_val, D_k]
+        vel0 = val_ds.ego_kinematics["vel0"].numpy()  # [N_val, D_k]
+        d_k = min(pos0.shape[-1], d_act)
         t_grid = (np.arange(1, t_fut + 1, dtype=np.float32) * dt)[None, :, None]
-        cv_pred = pos0[:, None, :] + vel0[:, None, :] * t_grid
-        gt_val = val_ds.actions.numpy()[:, :, :2]
+        cv_pred = pos0[:, None, :d_k] + vel0[:, None, :d_k] * t_grid
+        gt_val = val_ds.actions.numpy()[:, :, :d_k]
         msk_val = val_ds.action_mask.numpy()
         l2 = np.linalg.norm(cv_pred - gt_val, axis=-1)
         for i in range(len(val_ds)):
@@ -116,9 +119,12 @@ def profile_dataset(cache_dir: str | Path) -> dict[str, Any]:
                 cv_ade_list.append(float(l2[i, vi].mean()))
                 cv_fde_list.append(float(l2[i, vi[-1]]))
 
+    coord_space = str(train_ds.metadata.get("coord_space", "se2_planar"))
     profile = {
         "dataset_name": train_ds.metadata.get("dataset_name", cache_path.name),
         "task_description": train_ds.metadata.get("description", "Action trajectory prediction"),
+        "coord_space": coord_space,
+        "action_unit": train_ds.metadata.get("action_unit", "m" if coord_space == "se2_planar" else "rad"),
         "splits": {
             "train_samples": len(train_ds),
             "val_samples": len(val_ds),
@@ -162,7 +168,9 @@ def profile_dataset(cache_dir: str | Path) -> dict[str, Any]:
             if cv_ade_list
             else None
         ),
-        "recommended_ablation_cues": _infer_cues(modalities, t_fut, lateral_std, heading_changes),
+        "recommended_ablation_cues": _infer_cues(
+            modalities, t_fut, d_act, coord_space, lateral_std, heading_changes
+        ),
     }
 
     out_path = cache_path / "dataset_profile.json"
@@ -173,10 +181,16 @@ def profile_dataset(cache_dir: str | Path) -> dict[str, Any]:
 def _infer_cues(
     modalities: dict[str, Any],
     t_fut: int,
+    d_act: int,
+    coord_space: str,
     lateral_std: float,
     heading_changes: list[float],
 ) -> list[str]:
     cues: list[str] = []
+    if coord_space == "ndof":
+        cues.append(
+            f"{d_act}-DoF robot manipulation action chunking (`coord_space=ndof`): ablate joint-residual chunking (`ego_center_origin: true` vs `false`), proprioceptive velocity/Fourier state features, multi-camera fusion (workspace + wrist views if available), FiLM conditioning on task/proprioception, and smooth Chebyshev/Flow-Matching/Multimodal-WTA action chunks."
+        )
     if "polylines" in modalities:
         cues.append(
             "Dataset contains structured multi-entity polylines (agents/map): ablate ego-centric SE(2) frame normalization, polyline vector differences, PointNet vs Cross-Attention/Transformer fusion."
