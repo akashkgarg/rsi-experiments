@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.nn.parameter import UninitializedParameter
 import yaml
 
 from rsi_action.data.schema import CanonicalActionDataset
@@ -139,16 +140,19 @@ def train_experiment(
     with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         _ = model.forward_train(init_batch, progress=0.0)
 
-    num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    active_params = [
+        p for p in model.parameters() if p.requires_grad and not isinstance(p, UninitializedParameter)
+    ]
+    num_params = sum(p.numel() for p in active_params)
 
     opt_type = str(train_cfg.get("optimizer", "adamw")).lower()
     if opt_type == "sgd":
         optimizer: torch.optim.Optimizer = torch.optim.SGD(
-            model.parameters(), lr=lr, momentum=0.9, weight_decay=weight_decay
+            active_params, lr=lr, momentum=0.9, weight_decay=weight_decay
         )
     else:
         optimizer = torch.optim.AdamW(
-            model.parameters(),
+            active_params,
             lr=lr,
             weight_decay=weight_decay,
             betas=(0.9, float(train_cfg.get("beta2", 0.99))),
@@ -223,7 +227,11 @@ def train_experiment(
                 best_val_metrics = dict(val_metrics)
                 best_val_metrics["inference_batch_latency_ms"] = round(lat_ms, 3)
                 best_val_preds = (val_preds, val_probs)
-                best_state_dict = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+                best_state_dict = {
+                    k: v.detach().cpu()
+                    for k, v in model.state_dict().items()
+                    if not isinstance(v, UninitializedParameter)
+                }
 
         if elapsed >= max_wall_seconds:
             break
@@ -236,7 +244,7 @@ def train_experiment(
     )
 
     if best_state_dict is not None:
-        model.load_state_dict(best_state_dict)
+        model.load_state_dict(best_state_dict, strict=False)
         torch.save({"config": cfg, "state_dict": best_state_dict}, out_path / "best_model.pt")
 
     if best_val_preds is not None:
