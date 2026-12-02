@@ -16,17 +16,17 @@ from rsi_action.harness.llm import LLMClient
 CONFIG_CAPABILITY_REFERENCE = """
 Available `experiment.yaml` configuration knobs (all optional overrides merged onto parent config):
 representation:
-  ego_center_origin: bool (default true; center coordinates around ego pos0)
-  ego_se2_align: bool (default false; rotate all inputs into ego heading frame and rotate predicted trajectories back to global frame! Note: only use ego_se2_align=true when camera_mode == "none" OR when ego heading aligns with camera, though on Waymo E2E rear-axle frame +x is already forward so yaw0~0)
+  ego_center_origin: bool (default true; on 2D driving centers coordinates around ego pos0; on N-DoF robot arms (`coord_space: ndof`) anchors predicted action chunks as residuals around current joint configuration `pos0`, whereas `false` predicts unanchored absolute action targets)
+  ego_se2_align: bool (default false; rotates 2D planar scenes into ego heading frame; no-op when `coord_space == "ndof"`)
   state_features: "pos_only" | "kinematic" | "fourier_kinematic"
   num_fourier_bands: int (e.g. 4 or 6)
   polyline_features: "none" | "endpoints" | "point_vectors"  (only relevant if dataset has polylines)
   top_k_map_polylines: int (e.g. 32, 64, 96, 128)
-  camera_mode: "none" | "front_only" | "surround_3cam" | "panoramic_concat"  (only relevant if dataset has images)
-  image_crop_top_frac: float (e.g. 0.0, 0.2, 0.3 to crop sky clutter)
+  camera_mode: "none" | "front_only" | "wrist_only" | "surround_3cam" | "panoramic_concat"  (when dataset has multiple cameras such as workspace `front` + eye-in-hand `wrist`, `surround_3cam` encodes all cameras as separate view-embedded token streams and `panoramic_concat` stitches views horizontally)
+  image_crop_top_frac: float (e.g. 0.0, 0.15, 0.25 — note: on tabletop manipulation avoid cropping away objects near the top of the workspace!)
   image_scale: float (e.g. 1.0, 1.25)
-  kinematic_noise_std: float (e.g. 0.0, 0.02, 0.05)
-  se2_aug_deg: float (e.g. 0.0, 15.0, 30.0 — global SE(2) rotation train augmentation when images are absent)
+  kinematic_noise_std: float (e.g. 0.0, 0.01, 0.03 — proprioceptive/state noise injection to prevent causal confusion / covariate shift)
+  se2_aug_deg: float (e.g. 0.0, 15.0, 30.0 — global SE(2) rotation train augmentation when `coord_space == "se2_planar"` and images are absent)
   use_custom_transform: bool (calls custom_input_transform in workspace_template/custom_modules.py)
 
 architecture:
@@ -36,13 +36,14 @@ architecture:
   num_layers: int (e.g. 2, 3, 4, 6)
   num_heads: int (must divide hidden_dim, e.g. 4 or 8)
   dropout: float (e.g. 0.05, 0.1, 0.15)
-  fusion_mode: "concat" | "film" (Feature-wise Linear Modulation conditioned on intent + speed/velocity)
+  fusion_mode: "concat" | "film" (Feature-wise Linear Modulation conditioned on task/intent + current proprioceptive state/velocity)
   vision_backbone: "tiny_cnn" | "resnet18" | "convnext_tiny"
   pretrained_vision: bool (true/false)
   num_latents: int (e.g. 12, 16, 24 for perceiver_cross_attn)
 
 output_param:
   param_type: "direct_xy" | "delta_xy" | "kinematic_bicycle" | "chebyshev_basis" | "multimodal_wta" | "flow_matching"
+    (note: on `ndof` robot arms, `kinematic_bicycle` executes a differentiable bounded 2nd-order joint-acceleration integrator + direct gripper control; `chebyshev_basis`, `multimodal_wta`, and `flow_matching` model smooth multi-DoF action chunks)
   num_modes: int (e.g. 6 for multimodal_wta or flow_matching)
   basis_degree: int (e.g. 6, 8, 10, 12 for chebyshev_basis, multimodal_wta, or flow_matching)
   wta_inner_param: "direct_xy" | "delta_xy" | "chebyshev_basis" (inner parameterization per mode for multimodal_wta)

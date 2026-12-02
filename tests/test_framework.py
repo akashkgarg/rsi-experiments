@@ -165,3 +165,85 @@ def test_worktree_tamper_detection(tmp_path: Path):
     eval_file.write_text(eval_file.read_text() + "\n# tampered\n")
     with pytest.raises(RuntimeError, match="TAMPER DETECTED"):
         wm.verify_worktree_integrity(wt_path)
+
+
+@pytest.mark.parametrize(
+    "param_type,ego_center,cam_mode",
+    [
+        ("direct_xy", True, "front_only"),
+        ("delta_xy", True, "wrist_only"),
+        ("kinematic_bicycle", True, "surround_3cam"),
+        ("chebyshev_basis", False, "panoramic_concat"),
+        ("multimodal_wta", True, "surround_3cam"),
+        ("flow_matching", True, "surround_3cam"),
+    ],
+)
+def test_ndof_manipulator_all_axes_forward_backward(param_type: str, ego_center: bool, cam_mode: str):
+    from rsi_action.data.schema import CanonicalActionBatch
+
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    bsz, t_past, t_fut, d_s, d_act = 4, 8, 16, 14, 14
+    batch = CanonicalActionBatch(
+        sample_id=[f"s{i}" for i in range(bsz)],
+        actions=torch.randn(bsz, t_fut, d_act, device=device) * 0.2,
+        action_mask=torch.ones(bsz, t_fut, dtype=torch.bool, device=device),
+        state_seq=torch.randn(bsz, t_past, d_s, device=device) * 0.5,
+        state_mask=torch.ones(bsz, t_past, dtype=torch.bool, device=device),
+        images={
+            "front": torch.randint(0, 255, (bsz, 1, 3, 64, 64), dtype=torch.uint8, device=device),
+            "wrist": torch.randint(0, 255, (bsz, 1, 3, 64, 64), dtype=torch.uint8, device=device),
+        },
+        context={"intent": torch.tensor([0, 3, 7, 9], dtype=torch.long, device=device)},
+        ego_kinematics={
+            "pos0": torch.randn(bsz, d_act, device=device) * 0.3,
+            "vel0": torch.zeros(bsz, d_act, device=device),
+            "speed0": torch.ones(bsz, device=device) * 0.2,
+        },
+        dt=0.02,
+    )
+    meta = {
+        "coord_space": "ndof",
+        "num_intents": 10,
+        "dt": 0.02,
+        "dt_past": 0.02,
+        "gripper_indices": [6, 13],
+        "state_mean": [0.0] * d_s,
+        "state_std": [1.0] * d_s,
+    }
+    cfg = {
+        "representation": {
+            "ego_center_origin": ego_center,
+            "state_features": "fourier_kinematic",
+            "camera_mode": cam_mode,
+        },
+        "architecture": {
+            "backbone_type": "perceiver_cross_attn",
+            "vision_backbone": "tiny_cnn",
+            "pretrained_vision": False,
+            "hidden_dim": 64,
+            "num_layers": 2,
+            "num_heads": 4,
+            "fusion_mode": "film",
+        },
+        "output_param": {
+            "param_type": param_type,
+            "num_modes": 6,
+            "basis_degree": 8,
+            "wta_inner_param": "chebyshev_basis",
+            "flow_steps": 4,
+        },
+        "loss": {"vel_loss_weight": 0.05, "acc_loss_weight": 0.02, "fde_loss_weight": 0.1},
+    }
+
+    model = ActionPolicyModel(cfg, meta, horizon=t_fut, action_dim=d_act, dt=0.02).to(device)
+    with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        loss, _, _ = model.forward_train(batch, progress=0.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+
+    model.eval()
+    with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        eval_tr, eval_p = model.forward_eval(batch)
+    assert eval_tr.shape[0] == bsz and eval_tr.shape[2:] == (t_fut, d_act)
+    assert torch.isfinite(eval_tr).all()
+

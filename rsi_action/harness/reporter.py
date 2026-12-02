@@ -1,4 +1,4 @@
-"""Automated scientific report, ablation plot, and trajectory rollout visualization generator."""
+"""Automated scientific report, ablation plot, and trajectory/action-chunk visualization generator."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ def _plot_ablation_progression(
     records: list[ExperimentRecord],
     out_path: Path,
     campaign_name: str,
+    action_unit: str = "m",
 ) -> None:
     succ = [r for r in records if r.status == "succeeded" and "composite_score" in r.val_metrics]
     if not succ:
@@ -37,10 +38,7 @@ def _plot_ablation_progression(
 
     xs = list(range(len(succ)))
     composites = [float(r.val_metrics["composite_score"]) for r in succ]
-    ades = [float(r.val_metrics["ADE"]) for r in succ]
-    min_ades = [float(r.val_metrics["minADE_6"]) for r in succ]
 
-    # Left panel: Individual experiments + Best-so-far frontier
     ax = axes[0]
     seen_labels = set()
     for i, r in enumerate(succ):
@@ -55,12 +53,11 @@ def _plot_ablation_progression(
     frontier = np.minimum.accumulate(composites)
     ax.plot(xs, frontier, color="#111827", linewidth=2.0, linestyle="--", label="Best-so-far Frontier", zorder=3)
     ax.set_xlabel("Experiment Index (Across Waves 0 -> 4)")
-    ax.set_ylabel("Validation Composite Score (0.5*ADE + 0.5*minADE@6) [m]")
+    ax.set_ylabel(f"Validation Composite Score (0.5*ADE + 0.5*minADE@6) [{action_unit}]")
     ax.set_title(f"{campaign_name}: Agentic RSI Frontier Progression")
     ax.grid(True, alpha=0.25)
     ax.legend(fontsize=8, loc="upper right")
 
-    # Right panel: Best ADE & minADE@6 achieved per wave
     ax2 = axes[1]
     waves = sorted(set(r.wave for r in succ))
     best_ade_w = []
@@ -78,11 +75,11 @@ def _plot_ablation_progression(
 
     x_pos = np.arange(len(waves))
     width = 0.36
-    ax2.bar(x_pos - width / 2, best_ade_w, width, label="Top-1 ADE (m)", color="#3b82f6")
-    ax2.bar(x_pos + width / 2, best_minade_w, width, label="minADE@6 (m)", color="#10b981")
+    ax2.bar(x_pos - width / 2, best_ade_w, width, label=f"Top-1 ADE ({action_unit})", color="#3b82f6")
+    ax2.bar(x_pos + width / 2, best_minade_w, width, label=f"minADE@6 ({action_unit})", color="#10b981")
     ax2.set_xticks(x_pos)
     ax2.set_xticklabels(w_labels, rotation=15)
-    ax2.set_ylabel("Displacement Error (meters, lower is better)")
+    ax2.set_ylabel(f"Action L2 Error ({action_unit}, lower is better)")
     ax2.set_title("Cumulative Champion Error Across Ablation Waves")
     ax2.grid(True, axis="y", alpha=0.25)
     ax2.legend(fontsize=9)
@@ -90,6 +87,30 @@ def _plot_ablation_progression(
     fig.tight_layout()
     fig.savefig(out_path)
     plt.close(fig)
+
+
+def _render_sample_cameras(ds: CanonicalActionDataset, s_idx: int) -> tuple[np.ndarray, str]:
+    keys = list(ds.images.keys())
+    if set(keys) == {"front_left", "front", "front_right"}:
+        ordered = ["front_left", "front", "front_right"]
+        label = "L | Front | R"
+    else:
+        pref = ["front", "top", "wrist", "wrist_left", "wrist_right"]
+        ordered = [k for k in pref if k in ds.images] + [k for k in sorted(keys) if k not in pref]
+        label = " | ".join(ordered)
+
+    imgs = [ds.images[k][s_idx, -1].numpy().transpose(1, 2, 0) for k in ordered]
+    if len(imgs) == 1:
+        return imgs[0], label
+    target_h = imgs[0].shape[0]
+    aligned = []
+    for im in imgs:
+        if im.shape[0] != target_h:
+            # Simple nearest-neighbor vertical resize for display
+            y_idx = np.linspace(0, im.shape[0] - 1, target_h).astype(np.int64)
+            im = im[y_idx]
+        aligned.append(im)
+    return np.concatenate(aligned, axis=1), label
 
 
 def _plot_rollout_gallery(
@@ -113,22 +134,84 @@ def _plot_rollout_gallery(
 
     gt = ds.actions.numpy()
     msk = ds.action_mask.numpy()
+    coord_space = str(ds.metadata.get("coord_space", "se2_planar"))
+    action_names = ds.metadata.get("action_names", [f"dim_{d}" for d in range(gt.shape[-1])])
+    action_unit = str(ds.metadata.get("action_unit", "m" if coord_space == "se2_planar" else "rad"))
 
-    # Pick 4 interesting turning / dynamic scenarios
-    turn_scores = []
+    # Pick 4 dynamic / high-motion scenarios
+    dyn_scores = []
     for i in range(len(ds)):
         vi = np.where(msk[i])[0]
-        if len(vi) > 5:
-            end_pt = gt[i, vi[-1], :2]
-            dist = float(np.linalg.norm(end_pt))
-            lat = float(np.abs(end_pt[1]))
-            turn_scores.append((lat + 0.15 * dist, i))
-    turn_scores.sort(reverse=True)
-    chosen = [idx for _, idx in turn_scores[:16:4]][:4]
+        if len(vi) > 4:
+            if coord_space == "se2_planar":
+                end_pt = gt[i, vi[-1], :2]
+                score = float(np.abs(end_pt[1]) + 0.15 * np.linalg.norm(end_pt))
+            else:
+                score = float(np.std(gt[i, vi], axis=0).sum())
+            dyn_scores.append((score, i))
+    dyn_scores.sort(reverse=True)
+    chosen = [idx for _, idx in dyn_scores[:16:4]][:4]
     if len(chosen) < 4:
         chosen = list(range(min(4, len(ds))))
 
-    has_img = "front" in ds.images
+    has_img = len(ds.images) > 0
+    if coord_space == "ndof":
+        # Pick top-3 active DoFs (e.g. primary arm joints + gripper) to visualize temporal action chunks clearly
+        dim_vars = np.var(gt.reshape(-1, gt.shape[-1]), axis=0)
+        grip_idx = list(ds.metadata.get("gripper_indices", []))
+        non_grip = [d for d in np.argsort(-dim_vars).tolist() if d not in grip_idx]
+        plot_dims = non_grip[:2] + (grip_idx[:1] if grip_idx else non_grip[2:3])
+        rows = (1 if has_img else 0) + len(plot_dims)
+        fig, axes = plt.subplots(rows, 4, figsize=(16, 2.8 * rows), dpi=160)
+        if rows == 1:
+            axes = axes[None, :]
+
+        t_sec = np.arange(1, gt.shape[1] + 1) * ds.dt
+        for col, s_idx in enumerate(chosen):
+            row_offset = 0
+            if has_img:
+                ax_img = axes[0, col]
+                im, cam_lbl = _render_sample_cameras(ds, s_idx)
+                ax_img.imshow(im)
+                ax_img.set_title(f"{ds.sample_ids[s_idx][-14:]} ({cam_lbl})", fontsize=8)
+                ax_img.axis("off")
+                row_offset = 1
+
+            vi = np.where(msk[s_idx])[0]
+            k_modes = champ_preds.shape[1]
+            best_prob_k = int(np.argmax(champ_probs[s_idx]))
+
+            for r_i, d_idx in enumerate(plot_dims):
+                ax_d = axes[row_offset + r_i, col]
+                ax_d.plot(t_sec[vi], gt[s_idx, vi, d_idx], color="#111827", linewidth=2.3, label="Ground Truth", zorder=5)
+                ax_d.plot(t_sec[vi], base_preds[s_idx, 0, vi, d_idx], color="#ef4444", linestyle="--", linewidth=1.6, label="W0 Baseline", zorder=4)
+                for k in range(k_modes):
+                    if k == best_prob_k:
+                        ax_d.plot(
+                            t_sec[vi],
+                            champ_preds[s_idx, k, vi, d_idx],
+                            color="#10b981",
+                            linewidth=2.1,
+                            label=f"Champion ({champion_id[:16]})",
+                            zorder=6,
+                        )
+                    else:
+                        ax_d.plot(t_sec[vi], champ_preds[s_idx, k, vi, d_idx], color="#34d399", linewidth=0.9, alpha=0.4, zorder=3)
+                d_name = action_names[d_idx] if d_idx < len(action_names) else f"DoF {d_idx}"
+                if col == 0:
+                    ax_d.set_ylabel(f"{d_name}\n({action_unit})", fontsize=8)
+                if r_i == len(plot_dims) - 1:
+                    ax_d.set_xlabel("Chunk Horizon (s)", fontsize=8)
+                ax_d.grid(True, alpha=0.25)
+                if col == 0 and r_i == 0:
+                    ax_d.legend(fontsize=7, loc="best")
+
+        fig.suptitle(f"Held-Out ({split.upper()}) {gt.shape[-1]}-DoF Manipulator Action Chunks: Baseline vs Agentic Champion", fontsize=12)
+        fig.tight_layout()
+        fig.savefig(out_path)
+        plt.close(fig)
+        return
+
     rows = 2 if has_img else 1
     fig, axes = plt.subplots(rows, 4, figsize=(16, 4.2 * rows), dpi=160)
     if rows == 1:
@@ -137,21 +220,12 @@ def _plot_rollout_gallery(
     for col, s_idx in enumerate(chosen):
         if has_img:
             ax_img = axes[0, col]
-            if all(c in ds.images for c in ("front_left", "front", "front_right")):
-                pano = np.concatenate(
-                    [ds.images[c][s_idx, -1].numpy().transpose(1, 2, 0) for c in ("front_left", "front", "front_right")],
-                    axis=1,
-                )
-                ax_img.imshow(pano)
-                ax_img.set_title(f"Scene {ds.sample_ids[s_idx][-10:]} (L | Front | R)", fontsize=8.5)
-            else:
-                im = ds.images["front"][s_idx, -1].numpy().transpose(1, 2, 0)
-                ax_img.imshow(im)
-                ax_img.set_title(f"Scene {ds.sample_ids[s_idx][-10:]}", fontsize=8.5)
+            im, cam_lbl = _render_sample_cameras(ds, s_idx)
+            ax_img.imshow(im)
+            ax_img.set_title(f"Scene {ds.sample_ids[s_idx][-10:]} ({cam_lbl})", fontsize=8.5)
             ax_img.axis("off")
 
         ax_tr = axes[rows - 1, col]
-        # Plot map polylines if available
         if "map" in ds.polylines:
             mp, mm = ds.polylines["map"]
             mp_np = mp[s_idx].numpy()
@@ -185,7 +259,6 @@ def _plot_rollout_gallery(
         ax_tr.set_xlabel("Longitudinal X (m)")
         if col == 0:
             ax_tr.set_ylabel("Lateral Y (m)")
-        # Focus viewport on ego trajectory region rather than distant map polylines
         focus_pts = [gt_xy, b_xy] + [champ_preds[s_idx, k, vi, :2] for k in range(k_modes)]
         if ds.state_seq is not None:
             focus_pts.append(past_xy)
@@ -219,6 +292,7 @@ def generate_campaign_report(
     report_dir.mkdir(parents=True, exist_ok=True)
     records = ledger.list_all()
     wave_summaries = ledger.get_wave_summaries()
+    unit = str(dataset_profile.get("action_unit", "m"))
 
     neural_succ = [
         r for r in records if r.status == "succeeded" and r.exp_id != "w0_const_vel" and "composite_score" in r.val_metrics
@@ -229,7 +303,7 @@ def generate_campaign_report(
 
     prog_png = report_dir / "ablation_progression.png"
     rollout_png = report_dir / "rollout_gallery.png"
-    _plot_ablation_progression(records, prog_png, campaign_name)
+    _plot_ablation_progression(records, prog_png, campaign_name, action_unit=unit)
     if base_rec and champion:
         _plot_rollout_gallery(data_dir, run_dir, base_rec.exp_id, champion.exp_id, rollout_png)
         champ_ckpt = run_dir / "artifacts" / champion.exp_id / "best_model.pt"
@@ -237,13 +311,13 @@ def generate_campaign_report(
             shutil.copy2(champ_ckpt, report_dir / "champion_policy.pt")
         (report_dir / "champion_config.yaml").write_text(yaml.safe_dump(champion.config, sort_keys=False))
 
-    # Build Markdown report
     lines = [
         f"# Agentic Action-Model Discovery Report: `{campaign_name}`",
         "",
         "## 1. Executive Summary",
         f"- **Dataset**: `{dataset_profile.get('dataset_name')}` — {dataset_profile.get('task_description')}",
-        f"- **Splits**: Train={dataset_profile['splits']['train_samples']}, Val={dataset_profile['splits']['val_samples']}, Test={dataset_profile['splits']['test_samples']} (SHA-256 locked)",
+        f"- **Action Space**: `{dataset_profile['action_space']['action_dim']}`-DoF x `{dataset_profile['action_space']['horizon_steps']}` steps (`dt={dataset_profile['action_space']['dt_seconds']}s`, unit=`{unit}`)",
+        f"- **Splits**: Train={dataset_profile['splits']['train_samples']}, Val={dataset_profile['splits']['val_samples']}, Test={dataset_profile['splits']['test_samples']} (SHA-256 locked, episode-disjoint)",
         f"- **Total Experiments Executed**: {len(records)} ({len(neural_succ)} succeeded neural trials + 1 analytical baseline) in **{total_campaign_seconds:.1f}s**",
     ]
 
@@ -256,21 +330,35 @@ def generate_campaign_report(
         c_test_minade = float(champion.test_metrics.get("minADE_6", 0.0))
         lines.extend(
             [
-                f"- **Constant-Velocity Analytical Baseline**: Val ADE = `{cv_rec.val_metrics.get('ADE'):.4f}m`, FDE = `{cv_rec.val_metrics.get('FDE'):.4f}m` | Test ADE = `{cv_rec.test_metrics.get('ADE', 0.0):.4f}m`",
-                f"- **Wave 0 Naive Neural Baseline (`{base_rec.exp_id}`)**: Val Composite = `{b_comp:.4f}m` (ADE = `{base_rec.val_metrics['ADE']:.4f}m`, FDE = `{base_rec.val_metrics['FDE']:.4f}m`) | Held-out Test ADE = `{b_test_ade:.4f}m`",
-                f"- **Winning Agentic Policy (`{champion.exp_id}` — {champion.title})**: Val Composite = **`{c_comp:.4f}m`** (**`{rel_gain:+.1f}%` improvement** over neural baseline), ADE = **`{champion.val_metrics['ADE']:.4f}m`**, minADE@6 = **`{champion.val_metrics['minADE_6']:.4f}m`**, FDE = **`{champion.val_metrics['FDE']:.4f}m`**, MissRate@2m = **`{champion.val_metrics['MissRate_2m']:.3f}`**",
-                f"- **Held-Out Test Generalization (`{champion.exp_id}`)**: Test Composite = **`{champion.test_metrics.get('composite_score', 0.0):.4f}m`**, Test ADE = **`{c_test_ade:.4f}m`**, Test minADE@6 = **`{c_test_minade:.4f}m`**, Test FDE = **`{champion.test_metrics.get('FDE', 0.0):.4f}m`**",
+                f"- **Zero-Order / Kinematic Hold Baseline**: Val ADE = `{cv_rec.val_metrics.get('ADE'):.4f} {unit}`, FDE = `{cv_rec.val_metrics.get('FDE'):.4f} {unit}` | Test ADE = `{cv_rec.test_metrics.get('ADE', 0.0):.4f} {unit}`",
+                f"- **Wave 0 Naive Neural Baseline (`{base_rec.exp_id}`)**: Val Composite = `{b_comp:.4f} {unit}` (ADE = `{base_rec.val_metrics['ADE']:.4f} {unit}`, FDE = `{base_rec.val_metrics['FDE']:.4f} {unit}`) | Held-out Test ADE = `{b_test_ade:.4f} {unit}`",
+                f"- **Winning Agentic Policy (`{champion.exp_id}` — {champion.title})**: Val Composite = **`{c_comp:.4f} {unit}`** (**`{rel_gain:+.1f}%` improvement** over neural baseline), ADE = **`{champion.val_metrics['ADE']:.4f} {unit}`**, minADE@6 = **`{champion.val_metrics['minADE_6']:.4f} {unit}`**, FDE = **`{champion.val_metrics['FDE']:.4f} {unit}`**",
+                f"- **Held-Out Test Generalization (`{champion.exp_id}`)**: Test Composite = **`{champion.test_metrics.get('composite_score', 0.0):.4f} {unit}`**, Test ADE = **`{c_test_ade:.4f} {unit}`**, Test minADE@6 = **`{c_test_minade:.4f} {unit}`**, Test FDE = **`{champion.test_metrics.get('FDE', 0.0):.4f} {unit}`**",
             ]
         )
+
+    closed_loop_file = report_dir / "closed_loop_eval.json"
+    closed_loop_data = json.loads(closed_loop_file.read_text()) if closed_loop_file.exists() else None
+    if closed_loop_data:
+        lines.extend(["", "## 2. Closed-Loop MuJoCo Simulator Evaluation"])
+        for policy_key, res in closed_loop_data.get("policies", {}).items():
+            lines.append(
+                f"- **`{policy_key}` ({res.get('exp_id', '')})**: "
+                f"Cube Touch = `{res['touch_rate']*100:.1f}%`, "
+                f"Cube Lift = `{res['lift_rate']*100:.1f}%`, "
+                f"Bimanual Handoff Contact = `{res['transfer_contact_rate']*100:.1f}%`, "
+                f"**Full Transfer Success = `{res['success_rate']*100:.1f}%`** "
+                f"(Mean Max Stage Reward = `{res['mean_max_reward']:.2f} / 4.0` across {res['num_episodes']} unseen seeds)"
+            )
 
     lines.extend(
         [
             "",
-            "## 2. Visual Progression & Rollout Analysis",
+            "## 3. Visual Progression & Rollout Analysis",
             "- `ablation_progression.png`: Validation composite error across all waves and best-so-far frontier.",
-            "- `rollout_gallery.png`: Held-out test scene predictions comparing Wave 0 Baseline vs Final Agentic Champion.",
+            "- `rollout_gallery.png`: Held-out test action-chunk predictions comparing Wave 0 Baseline vs Final Agentic Champion.",
             "",
-            "## 3. Wave-by-Wave Scientific Takeaways",
+            "## 4. Wave-by-Wave Scientific Takeaways",
         ]
     )
 
@@ -282,10 +370,10 @@ def generate_campaign_report(
 
     lines.extend(
         [
-            "## 4. Full Experiment Leaderboard (Sorted by Locked Val Composite Score)",
+            "## 5. Full Experiment Leaderboard (Sorted by Locked Val Composite Score)",
             "",
-            "| Rank | Exp ID | Wave | Axis | Title | Val Composite | Val ADE | Val minADE@6 | Val FDE | MissRate | ComfortJerk | Test ADE | Test minADE@6 | Params | Time (s) | Verdict |",
-            "|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+            "| Rank | Exp ID | Wave | Axis | Title | Val Composite | Val ADE | Val minADE@6 | Val FDE | ComfortJerk | Test ADE | Test minADE@6 | Params | Time (s) | Verdict |",
+            "|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         ]
     )
 
@@ -299,7 +387,7 @@ def generate_campaign_report(
         lines.append(
             f"| {rank} | `{r.exp_id}` | {r.wave} | `{r.ablation_axis}` | {r.title} | "
             f"{vm['composite_score']:.4f} | {vm['ADE']:.4f} | {vm['minADE_6']:.4f} | {vm['FDE']:.4f} | "
-            f"{vm['MissRate_2m']:.3f} | {vm['ComfortJerk']:.2f} | "
+            f"{vm['ComfortJerk']:.2f} | "
             f"{tm.get('ADE', 0.0):.4f} | {tm.get('minADE_6', 0.0):.4f} | "
             f"{r.num_parameters:,} | {r.wall_time_s:.1f} | {r.decision} |"
         )
@@ -308,7 +396,7 @@ def generate_campaign_report(
         lines.extend(
             [
                 "",
-                "## 5. Winning Policy Diff vs Parent Branch",
+                "## 6. Winning Policy Diff vs Parent Branch",
                 "```diff",
                 champion.code_diff[:4000],
                 "```",
@@ -320,6 +408,7 @@ def generate_campaign_report(
     summary_payload = {
         "campaign_name": campaign_name,
         "dataset": dataset_profile.get("dataset_name"),
+        "action_unit": unit,
         "total_experiments": len(records),
         "total_campaign_seconds": total_campaign_seconds,
         "constant_velocity_baseline": cv_rec.val_metrics if cv_rec else None,
@@ -340,6 +429,7 @@ def generate_campaign_report(
         }
         if champion
         else None,
+        "closed_loop_eval": closed_loop_data,
     }
     (report_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2))
     return summary_payload

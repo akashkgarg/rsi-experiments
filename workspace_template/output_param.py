@@ -61,7 +61,7 @@ class ActionOutputHead(nn.Module):
                 nn.Linear(hidden_dim, horizon * action_dim),
             )
         elif self.param_type == "kinematic_bicycle":
-            # Predict (accel_t, curvature_t) per step (+ residual dims if action_dim > 2)
+            # Predict (accel_t, curvature_t) per step on 2D vehicles, or bounded 2nd-order joint controls on N-DoF manipulators
             ctrl_dim = max(2, action_dim)
             self.head = nn.Sequential(
                 nn.LayerNorm(hidden_dim),
@@ -97,7 +97,7 @@ class ActionOutputHead(nn.Module):
                 nn.Linear(hidden_dim // 2, 1),
             )
         elif self.param_type == "flow_matching":
-            # Flow matching in smooth Chebyshev coefficient space for coherent trajectory sampling
+            # Flow matching in smooth Chebyshev coefficient space for coherent trajectory/action-chunk sampling
             self.fm_dim = self.basis_degree * action_dim
             self.vel_net = nn.Sequential(
                 nn.Linear(hidden_dim + self.fm_dim + 16, hidden_dim * 2),
@@ -111,8 +111,12 @@ class ActionOutputHead(nn.Module):
         else:
             raise ValueError(f"Unknown output param_type: {self.param_type}")
 
-    def _local_to_global(self, local_trajs: torch.Tensor, ft: dict[str, torch.Tensor]) -> torch.Tensor:
-        """Transform trajectories [B, K, T, D] from ego-aligned local frame back to dataset coordinates."""
+    def _local_to_global(self, local_trajs: torch.Tensor, ft: dict[str, Any]) -> torch.Tensor:
+        """Transform trajectories [B, K, T, D] from ego-aligned/residual frame back to dataset coordinates."""
+        if ft.get("is_ndof", False):
+            origin = ft["origin"][:, None, None, :].to(local_trajs.dtype)
+            return local_trajs + origin
+
         out = local_trajs.clone()
         if out.shape[-1] >= 2:
             cos_p = ft["cos_pos"][:, None, None]
@@ -121,8 +125,12 @@ class ActionOutputHead(nn.Module):
             out[..., :2] = rotate_2d(out[..., :2], cos_p, sin_p) + origin
         return out
 
-    def _global_to_local(self, global_trajs: torch.Tensor, ft: dict[str, torch.Tensor]) -> torch.Tensor:
-        """Transform ground-truth trajectories [B, T, D] into local ego frame (used for Flow Matching training)."""
+    def _global_to_local(self, global_trajs: torch.Tensor, ft: dict[str, Any]) -> torch.Tensor:
+        """Transform ground-truth trajectories [B, T, D] into local/residual frame (used for Flow Matching training)."""
+        if ft.get("is_ndof", False):
+            origin = ft["origin"][:, None, :].to(global_trajs.dtype)
+            return global_trajs - origin
+
         out = global_trajs.clone()
         if out.shape[-1] >= 2:
             cos_n = ft["cos_neg"][:, None]
@@ -130,6 +138,17 @@ class ActionOutputHead(nn.Module):
             origin = ft["origin"][:, None, :]
             out[..., :2] = rotate_2d(out[..., :2] - origin, cos_n, sin_n)
         return out
+
+    def _add_pos0_offset(self, traj: torch.Tensor, lead_shape: tuple[int, ...], pos0_local: torch.Tensor) -> torch.Tensor:
+        p_dim = pos0_local.shape[-1]
+        p0 = pos0_local.view(pos0_local.shape[0], *([1] * (len(lead_shape) - 1)), 1, p_dim).to(traj.dtype)
+        if p_dim == self.action_dim:
+            return traj + p0
+        if self.action_dim >= 2 and p_dim == 2:
+            out = traj.clone()
+            out[..., :2] = out[..., :2] + p0
+            return out
+        return traj
 
     def _decode_inner(
         self,
@@ -144,30 +163,45 @@ class ActionOutputHead(nn.Module):
         if inner_type == "delta_xy":
             deltas = raw_out.view(*lead_shape, self.horizon, self.action_dim) * self.dt
             traj = torch.cumsum(deltas, dim=-2)
-            if traj.shape[-1] >= 2:
-                p0 = pos0_local.view(pos0_local.shape[0], *([1] * (len(lead_shape) - 1)), 1, 2)
-                traj = traj.clone()
-                traj[..., :2] = traj[..., :2] + p0
-            return traj
+            return self._add_pos0_offset(traj, lead_shape, pos0_local)
         if inner_type == "chebyshev_basis":
             coeffs = raw_out.view(*lead_shape, self.basis_degree, self.action_dim)
             basis = build_chebyshev_basis(self.horizon, self.basis_degree, raw_out.device, raw_out.dtype)  # [M, T]
-            # Anchor start offset smoothly toward pos0_local while letting polynomial express full curve
             traj = torch.einsum("...md,mt->...td", coeffs, basis)
-            if traj.shape[-1] >= 2:
-                p0 = pos0_local.view(pos0_local.shape[0], *([1] * (len(lead_shape) - 1)), 1, 2)
-                traj = traj + p0
-            return traj
+            return self._add_pos0_offset(traj, lead_shape, pos0_local)
         raise ValueError(f"Unsupported inner_type: {inner_type}")
 
     def _rollout_kinematic_bicycle(
         self,
         raw_ctrl: torch.Tensor,
-        ft: dict[str, torch.Tensor],
+        ft: dict[str, Any],
     ) -> torch.Tensor:
-        """Differentiable kinematic bicycle integration from (pos0_local, speed0, yaw0_local)."""
+        """Differentiable physical rollout: kinematic bicycle on 2D vehicles, damped 2nd-order joint integrator on N-DoF arms."""
         bsz = raw_ctrl.shape[0]
         ctrl = raw_ctrl.view(bsz, self.horizon, -1)
+
+        if ft.get("is_ndof", False):
+            # Bounded damped 2nd-order actuator dynamics for continuous robot joints + direct command for grippers
+            q = ft["pos0_local"].to(ctrl.dtype)  # [B, D]
+            v = ft["vel0_local"].to(ctrl.dtype)  # [B, D]
+            grip_idx = set(ft.get("gripper_indices", []))
+            max_acc = 12.0 / max(self.dt * 10.0, 0.2)
+            acc_cmd = max_acc * torch.tanh(ctrl[..., : self.action_dim] * 0.25)
+
+            qs = []
+            for t in range(self.horizon):
+                v = 0.88 * v + acc_cmd[:, t] * self.dt
+                q = q + v * self.dt
+                if grip_idx:
+                    q_step = q.clone()
+                    for gi in grip_idx:
+                        if 0 <= gi < self.action_dim:
+                            q_step[:, gi] = ctrl[:, t, gi]
+                    qs.append(q_step)
+                else:
+                    qs.append(q)
+            return torch.stack(qs, dim=1).unsqueeze(1)  # [B, 1, T, D]
+
         accel = 7.0 * torch.tanh(ctrl[..., 0] * 0.25)       # [-7, +7] m/s^2
         curv = 0.25 * torch.tanh(ctrl[..., 1] * 0.25)       # [-0.25, +0.25] 1/m
 
@@ -178,7 +212,7 @@ class ActionOutputHead(nn.Module):
 
         xs, ys = [], []
         for t in range(self.horizon):
-            v_next = F.softplus(v + accel[:, t] * self.dt, beta=5.0) - 0.02  # smooth non-negative speed
+            v_next = F.softplus(v + accel[:, t] * self.dt, beta=5.0) - 0.02
             v_mid = 0.5 * (v + v_next)
             dyaw = v_mid * curv[:, t] * self.dt
             yaw_mid = yaw + 0.5 * dyaw
@@ -202,7 +236,7 @@ class ActionOutputHead(nn.Module):
     def predict_modes(
         self,
         backbone_out: dict[str, torch.Tensor],
-        ft: dict[str, torch.Tensor],
+        ft: dict[str, Any],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return (pred_trajs [B, K, T, D] in global dataset frame, mode_probs [B, K])."""
         z = backbone_out["latent"]       # [B, H]
@@ -260,7 +294,6 @@ class ActionOutputHead(nn.Module):
         return self._local_to_global(local, ft), probs
 
     def _pointwise_reg_loss(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        # Returns elementwise loss reduced over action_dim D -> shape [..., T]
         if self.loss_type == "l1":
             return (pred - target).abs().sum(dim=-1)
         if self.loss_type == "mse":
@@ -283,7 +316,6 @@ class ActionOutputHead(nn.Module):
         loss = ((pos_err * m_f).sum(dim=-1) / denom).mean()
 
         if self.fde_loss_weight > 0.0:
-            # Emphasize final valid timestep per sample
             idx_last = (mask.long() * torch.arange(t_steps, device=gt.device)).argmax(dim=-1)
             b_idx = torch.arange(gt.shape[0], device=gt.device)
             fde_err = self._pointwise_reg_loss(pred[b_idx, idx_last].float(), gt[b_idx, idx_last].float())
@@ -308,7 +340,7 @@ class ActionOutputHead(nn.Module):
     def compute_loss_and_predictions(
         self,
         backbone_out: dict[str, torch.Tensor],
-        ft: dict[str, torch.Tensor],
+        ft: dict[str, Any],
         gt_actions: torch.Tensor,
         action_mask: torch.Tensor,
         progress: float = 1.0,
@@ -353,8 +385,11 @@ class ActionOutputHead(nn.Module):
             bsz = z.shape[0]
             gt_local = self._global_to_local(gt_actions, ft).float()
             gt_rel = gt_local.clone()
-            if gt_rel.shape[-1] >= 2:
-                gt_rel[..., :2] = gt_rel[..., :2] - ft["pos0_local"][:, None, :].float()
+            p0_loc = ft["pos0_local"].float()
+            if p0_loc.shape[-1] == self.action_dim:
+                gt_rel = gt_rel - p0_loc[:, None, :]
+            elif gt_rel.shape[-1] >= 2 and p0_loc.shape[-1] == 2:
+                gt_rel[..., :2] = gt_rel[..., :2] - p0_loc[:, None, :]
 
             # Least-squares projection of masked ground-truth trajectory onto Chebyshev basis (strictly fp32)
             with torch.amp.autocast(device_type=z.device.type, enabled=False):
@@ -375,7 +410,7 @@ class ActionOutputHead(nn.Module):
             pred_v = self.vel_net(torch.cat([z, xt, self._time_embed(tau)], dim=-1))
             fm_loss = F.mse_loss(pred_v.float(), target_v.float())
 
-            # Also compute 1-step midpoint auxiliary trajectory loss for tight coordinate calibration
+            # 1-step midpoint auxiliary trajectory loss for tight coordinate calibration
             t_half = torch.full((bsz,), 0.5, device=z.device, dtype=z.dtype)
             v0 = self.vel_net(torch.cat([z, torch.zeros_like(x1), self._time_embed(torch.zeros_like(tau))], dim=-1))
             v_mid = self.vel_net(torch.cat([z, 0.5 * v0, self._time_embed(t_half)], dim=-1))
