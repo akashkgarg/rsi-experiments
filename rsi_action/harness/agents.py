@@ -229,7 +229,7 @@ Respond with JSON matching this exact structure:
   - `ctx_tok`: `[B, H]`, `state_seq_h`: `[B, T_past, H]` or `None`, `state_pooled`: `[B, H]`,
   - `poly_toks`: `[B, N_poly, H]` or `None`, `poly_valid`: `[B, N_poly]` bool or `None`, `poly_pooled`: `[B, H]` or `None`,
   - `vis_toks`: `[B, N_vis_patches, H]` or `None`, `vis_pooled`: `[B, H]` or `None`,
-  and MUST return `{"latent": Tensor[B, H], "tokens": Tensor[B, L, H]}`.
+  and MUST return `{{"latent": Tensor[B, H], "tokens": Tensor[B, L, H]}}`.
 
 ## Architectural / Representation Specification to Implement
 {specification}
