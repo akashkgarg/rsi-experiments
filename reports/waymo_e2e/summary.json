@@ -1,0 +1,150 @@
+{
+  "campaign_name": "waymo_e2e",
+  "dataset": "waymo_e2e",
+  "total_experiments": 34,
+  "total_campaign_seconds": 825.8,
+  "constant_velocity_baseline": {
+    "composite_score": 2.93826,
+    "ADE": 2.93826,
+    "FDE": 7.66377,
+    "minADE_6": 2.93826,
+    "minFDE_6": 7.66377,
+    "MissRate_2m": 0.73438,
+    "ADE_short": 0.3694,
+    "LonError": 2.37175,
+    "LatError": 0.91099,
+    "ComfortJerk": 0.0001,
+    "num_modes": 1
+  },
+  "neural_baseline": {
+    "exp_id": "w0_neural_baseline",
+    "val_metrics": {
+      "composite_score": 2.60021,
+      "ADE": 2.60021,
+      "FDE": 6.66708,
+      "minADE_6": 2.60021,
+      "minFDE_6": 6.66708,
+      "MissRate_2m": 0.7625,
+      "ADE_short": 0.51808,
+      "LonError": 2.0273,
+      "LatError": 0.89712,
+      "ComfortJerk": 23.0749,
+      "num_modes": 1,
+      "split": "val",
+      "split_sha256": "f21f88c529cf420e04e64ec84e55cc851c37412ed61e4792af6ae872445852e5",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c",
+      "inference_batch_latency_ms": 2.879
+    },
+    "test_metrics": {
+      "composite_score": 2.56347,
+      "ADE": 2.56347,
+      "FDE": 6.52377,
+      "minADE_6": 2.56347,
+      "minFDE_6": 6.52377,
+      "MissRate_2m": 0.77187,
+      "ADE_short": 0.49567,
+      "LonError": 2.17218,
+      "LatError": 0.72356,
+      "ComfortJerk": 25.7956,
+      "num_modes": 1,
+      "split": "test",
+      "split_sha256": "e9711fc0025269ede5ba47e36498ff96c22d494249fe27a7c674f156efb4ee8f",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c"
+    }
+  },
+  "champion": {
+    "exp_id": "w4_5_wta6_cheb10_lr5e_4_ep40_bs32",
+    "title": "Lower LR, longer schedule, smaller batch",
+    "hypothesis": "The champion trains for only 25 epochs at lr 1e-3, probably under-converged for the multimodal head. lr 5e-4, 40 epochs and batch size 32 give more, smoother updates. This should improve both top-1 ADE (about 2.16 to 2.0) and minADE_6 (about 0.90 to 0.85). Runtime should stay under 120s because the model is small. A null result would mean the champion is capacity- or data-limited, not optimization-limited.",
+    "config": {
+      "representation": {
+        "ego_center_origin": true,
+        "ego_se2_align": false,
+        "state_features": "fourier_kinematic",
+        "num_fourier_bands": 4,
+        "polyline_features": "none",
+        "top_k_map_polylines": 64,
+        "camera_mode": "front_only",
+        "image_crop_top_frac": 0.0,
+        "image_scale": 1.0,
+        "kinematic_noise_std": 0.0,
+        "se2_aug_deg": 0.0
+      },
+      "architecture": {
+        "backbone_type": "mlp",
+        "hidden_dim": 192,
+        "num_layers": 2,
+        "num_heads": 8,
+        "dropout": 0.1,
+        "fusion_mode": "film",
+        "vision_backbone": "tiny_cnn",
+        "pretrained_vision": false,
+        "num_latents": 16
+      },
+      "output_param": {
+        "param_type": "multimodal_wta",
+        "num_modes": 6,
+        "basis_degree": 10,
+        "wta_inner_param": "chebyshev_basis",
+        "cls_loss_weight": 0.2,
+        "flow_steps": 10,
+        "wheelbase_m": 2.85
+      },
+      "loss": {
+        "loss_type": "huber",
+        "huber_delta": 1.0,
+        "horizon_decay_gamma": 1.0,
+        "vel_loss_weight": 0.0,
+        "acc_loss_weight": 0.0,
+        "fde_loss_weight": 0.0
+      },
+      "training": {
+        "seed": 42,
+        "bf16": true,
+        "batch_size": 32,
+        "epochs": 40,
+        "lr": 0.0005,
+        "weight_decay": 0.0001,
+        "grad_clip": 2.0,
+        "warmup_frac": 0.05,
+        "optimizer": "adamw",
+        "beta2": 0.99,
+        "eval_every_epochs": 5,
+        "max_wall_seconds": 180.0
+      }
+    },
+    "val_metrics": {
+      "composite_score": 1.44337,
+      "ADE": 2.00008,
+      "FDE": 5.36002,
+      "minADE_6": 0.88666,
+      "minFDE_6": 2.31222,
+      "MissRate_2m": 0.42812,
+      "ADE_short": 0.27985,
+      "LonError": 1.78147,
+      "LatError": 0.49912,
+      "ComfortJerk": 7.824,
+      "num_modes": 6,
+      "split": "val",
+      "split_sha256": "f21f88c529cf420e04e64ec84e55cc851c37412ed61e4792af6ae872445852e5",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c",
+      "inference_batch_latency_ms": 4.385
+    },
+    "test_metrics": {
+      "composite_score": 1.52383,
+      "ADE": 2.12345,
+      "FDE": 5.63912,
+      "minADE_6": 0.92421,
+      "minFDE_6": 2.34993,
+      "MissRate_2m": 0.38438,
+      "ADE_short": 0.30899,
+      "LonError": 1.93752,
+      "LatError": 0.474,
+      "ComfortJerk": 8.7207,
+      "num_modes": 6,
+      "split": "test",
+      "split_sha256": "e9711fc0025269ede5ba47e36498ff96c22d494249fe27a7c674f156efb4ee8f",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c"
+    }
+  }
+}
