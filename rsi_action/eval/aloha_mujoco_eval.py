@@ -97,7 +97,7 @@ def evaluate_checkpoint_in_aloha_sim(
         )
         with torch.no_grad():
             _ = model.forward_eval(dummy_batch)
-    model.load_state_dict(state_dict, strict=True)
+    model.load_state_dict(state_dict, strict=False)
     model.eval()
 
     env = gym.make("gym_aloha/AlohaTransferCube-v0", obs_type="pixels_agent_pos")

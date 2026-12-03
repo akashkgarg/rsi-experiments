@@ -44,6 +44,8 @@ def main() -> None:
     p_run.add_argument("--proposals-per-wave", type=int, default=6)
     p_run.add_argument("--timeout", type=int, default=300)
 
+    sub.add_parser("videos", help="Render 1080p MP4 progression videos across all completed RSI campaigns")
+
     args = parser.parse_args()
     repo_root = Path(__file__).resolve().parent.parent
 
@@ -82,6 +84,12 @@ def main() -> None:
         )
         summary = orch.run_campaign()
         print(json.dumps(summary, indent=2))
+
+    elif args.cmd == "videos":
+        from rsi_action.harness.video_showcase import generate_all_showcase_videos
+
+        out_videos = generate_all_showcase_videos(repo_root)
+        print(json.dumps(out_videos, indent=2))
 
 
 if __name__ == "__main__":
