@@ -1,0 +1,153 @@
+{
+  "campaign_name": "libero_spatial",
+  "dataset": "libero_spatial_franka",
+  "action_unit": "norm_delta",
+  "total_experiments": 34,
+  "total_campaign_seconds": 1072.5,
+  "constant_velocity_baseline": {
+    "composite_score": 1.09163,
+    "ADE": 1.09163,
+    "FDE": 1.26206,
+    "minADE_6": 1.09163,
+    "minFDE_6": 1.26206,
+    "MissRate_2m": 0.34679,
+    "ADE_short": 0.96051,
+    "LonError": 0.33779,
+    "LatError": 0.24799,
+    "ComfortJerk": 0.0,
+    "num_modes": 1
+  },
+  "neural_baseline": {
+    "exp_id": "w0_neural_baseline",
+    "val_metrics": {
+      "composite_score": 0.46183,
+      "ADE": 0.46183,
+      "FDE": 0.5138,
+      "minADE_6": 0.46183,
+      "minFDE_6": 0.5138,
+      "MissRate_2m": 0.02202,
+      "ADE_short": 0.42332,
+      "LonError": 0.15771,
+      "LatError": 0.10941,
+      "ComfortJerk": 250.8807,
+      "num_modes": 1,
+      "split": "val",
+      "split_sha256": "2a77689284fe51ab55e7a31c922626a05dd6e7808d57e1cc4da915c8aa183e14",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c",
+      "inference_batch_latency_ms": 2.335
+    },
+    "test_metrics": {
+      "composite_score": 0.47212,
+      "ADE": 0.47212,
+      "FDE": 0.52074,
+      "minADE_6": 0.47212,
+      "minFDE_6": 0.52074,
+      "MissRate_2m": 0.02251,
+      "ADE_short": 0.44913,
+      "LonError": 0.15192,
+      "LatError": 0.10905,
+      "ComfortJerk": 242.0547,
+      "num_modes": 1,
+      "split": "test",
+      "split_sha256": "0150f81941a86e4f5d14c48f1a6273e9b6c0543c1637f700d61584a21eb0f0a4",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c"
+    }
+  },
+  "champion": {
+    "exp_id": "w3_5_w3_wta_direct_k6",
+    "title": "Multimodal WTA, K=6, direct inner parameterization",
+    "hypothesis": "Winner-takes-all over 6 direct hypotheses lets modes specialise on timing and gripper-switch variations. minADE_6 should drop 5-10% below the champion (about 0.37-0.39), because the evaluation takes the best of 6 modes. The primary ADE is computed from the top-scored mode, so it may rise slightly. If minADE_6 barely changes, the demonstrations are essentially unimodal given intent.",
+    "config": {
+      "representation": {
+        "ego_center_origin": true,
+        "ego_se2_align": false,
+        "state_features": "kinematic",
+        "num_fourier_bands": 4,
+        "polyline_features": "none",
+        "top_k_map_polylines": 64,
+        "camera_mode": "wrist_only",
+        "image_crop_top_frac": 0.0,
+        "image_scale": 1.0,
+        "kinematic_noise_std": 0.0,
+        "se2_aug_deg": 0.0,
+        "use_custom_transform": true
+      },
+      "architecture": {
+        "backbone_type": "mlp",
+        "hidden_dim": 192,
+        "num_layers": 2,
+        "num_heads": 8,
+        "dropout": 0.1,
+        "fusion_mode": "film",
+        "vision_backbone": "resnet18",
+        "pretrained_vision": true,
+        "num_latents": 16
+      },
+      "output_param": {
+        "param_type": "multimodal_wta",
+        "num_modes": 6,
+        "basis_degree": 10,
+        "wta_inner_param": "direct_xy",
+        "cls_loss_weight": 0.2,
+        "flow_steps": 10,
+        "wheelbase_m": 2.85
+      },
+      "loss": {
+        "loss_type": "huber",
+        "huber_delta": 1.0,
+        "horizon_decay_gamma": 1.0,
+        "vel_loss_weight": 0.0,
+        "acc_loss_weight": 0.0,
+        "fde_loss_weight": 0.0
+      },
+      "training": {
+        "seed": 42,
+        "bf16": true,
+        "batch_size": 64,
+        "epochs": 25,
+        "lr": 0.0005,
+        "weight_decay": 0.0001,
+        "grad_clip": 2.0,
+        "warmup_frac": 0.1,
+        "optimizer": "adamw",
+        "beta2": 0.99,
+        "eval_every_epochs": 5,
+        "max_wall_seconds": 180.0
+      }
+    },
+    "val_metrics": {
+      "composite_score": 0.38781,
+      "ADE": 0.42364,
+      "FDE": 0.4747,
+      "minADE_6": 0.35197,
+      "minFDE_6": 0.42953,
+      "MissRate_2m": 0.00917,
+      "ADE_short": 0.37252,
+      "LonError": 0.15135,
+      "LatError": 0.10913,
+      "ComfortJerk": 339.0553,
+      "num_modes": 6,
+      "split": "val",
+      "split_sha256": "2a77689284fe51ab55e7a31c922626a05dd6e7808d57e1cc4da915c8aa183e14",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c",
+      "inference_batch_latency_ms": 15.473
+    },
+    "test_metrics": {
+      "composite_score": 0.38824,
+      "ADE": 0.42,
+      "FDE": 0.47254,
+      "minADE_6": 0.35649,
+      "minFDE_6": 0.43,
+      "MissRate_2m": 0.01689,
+      "ADE_short": 0.36971,
+      "LonError": 0.14463,
+      "LatError": 0.10016,
+      "ComfortJerk": 320.1555,
+      "num_modes": 6,
+      "split": "test",
+      "split_sha256": "0150f81941a86e4f5d14c48f1a6273e9b6c0543c1637f700d61584a21eb0f0a4",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c"
+    }
+  },
+  "closed_loop_eval": null
+}

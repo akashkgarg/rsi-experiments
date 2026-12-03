@@ -6,8 +6,12 @@ __pycache__/
 /build/
 /data/
 /runs/
-/reports/
 /.pytest_cache/
 *.pt
 *.pth
 *.npz
+.env
+.env.*
+*.pem
+*.key
+*credentials*.json

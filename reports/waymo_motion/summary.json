@@ -1,0 +1,151 @@
+{
+  "campaign_name": "waymo_motion",
+  "dataset": "waymo_motion",
+  "total_experiments": 34,
+  "total_campaign_seconds": 887.1,
+  "constant_velocity_baseline": {
+    "composite_score": 3.88056,
+    "ADE": 3.88056,
+    "FDE": 10.68541,
+    "minADE_6": 3.88056,
+    "minFDE_6": 10.68541,
+    "MissRate_2m": 0.64567,
+    "ADE_short": 0.5729,
+    "LonError": 3.23921,
+    "LatError": 1.11367,
+    "ComfortJerk": 0.0021,
+    "num_modes": 1
+  },
+  "neural_baseline": {
+    "exp_id": "w0_neural_baseline",
+    "val_metrics": {
+      "composite_score": 3.18866,
+      "ADE": 3.18866,
+      "FDE": 8.63443,
+      "minADE_6": 3.18866,
+      "minFDE_6": 8.63443,
+      "MissRate_2m": 0.69291,
+      "ADE_short": 0.73561,
+      "LonError": 2.53362,
+      "LatError": 1.12024,
+      "ComfortJerk": 476.8167,
+      "num_modes": 1,
+      "split": "val",
+      "split_sha256": "7debcba03768b5b158f710b7ea85b1b82c402553996fd473d5b17c5bfbcc870f",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c",
+      "inference_batch_latency_ms": 1.921
+    },
+    "test_metrics": {
+      "composite_score": 3.59139,
+      "ADE": 3.59139,
+      "FDE": 9.37005,
+      "minADE_6": 3.59139,
+      "minFDE_6": 9.37005,
+      "MissRate_2m": 0.64567,
+      "ADE_short": 0.86155,
+      "LonError": 2.96104,
+      "LatError": 1.01468,
+      "ComfortJerk": 504.1745,
+      "num_modes": 1,
+      "split": "test",
+      "split_sha256": "4e2e992f9765f9f86abef3ec5cfb6d2c3fe31b34cf2eef7463224dac7654cbc2",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c"
+    }
+  },
+  "champion": {
+    "exp_id": "w4_6_w4_6_map32_dim256_bs32",
+    "title": "Fewer map endpoints (k=32), wider hidden, smaller batch",
+    "hypothesis": "w1_5 found that k=32 endpoints beat larger map capacity, which suggests the champion's k=64 overfits. Reducing to k=32 should reduce input noise. A moderately wider hidden dim (256) with a smaller batch (32) provides more gradient steps per epoch for the 6 WTA heads. Expected: composite improves 2-5% to about 2.03, driven by MissRate and minADE_6. Falsified if the k=32 map loses lane context needed for the multimodal heads and minADE_6 rises above 1.5.",
+    "config": {
+      "representation": {
+        "ego_center_origin": true,
+        "ego_se2_align": true,
+        "state_features": "kinematic",
+        "num_fourier_bands": 4,
+        "polyline_features": "endpoints",
+        "top_k_map_polylines": 32,
+        "camera_mode": "none",
+        "image_crop_top_frac": 0.0,
+        "image_scale": 1.0,
+        "kinematic_noise_std": 0.0,
+        "se2_aug_deg": 0.0,
+        "use_custom_transform": true
+      },
+      "architecture": {
+        "backbone_type": "mlp",
+        "hidden_dim": 256,
+        "num_layers": 2,
+        "num_heads": 8,
+        "dropout": 0.1,
+        "fusion_mode": "film",
+        "vision_backbone": "tiny_cnn",
+        "pretrained_vision": true,
+        "num_latents": 16
+      },
+      "output_param": {
+        "param_type": "multimodal_wta",
+        "num_modes": 6,
+        "basis_degree": 8,
+        "wta_inner_param": "chebyshev_basis",
+        "cls_loss_weight": 0.1,
+        "flow_steps": 10,
+        "wheelbase_m": 2.85
+      },
+      "loss": {
+        "loss_type": "huber",
+        "huber_delta": 1.0,
+        "horizon_decay_gamma": 1.0,
+        "vel_loss_weight": 0.0,
+        "acc_loss_weight": 0.0,
+        "fde_loss_weight": 0.0
+      },
+      "training": {
+        "seed": 42,
+        "bf16": true,
+        "batch_size": 32,
+        "epochs": 45,
+        "lr": 0.001,
+        "weight_decay": 0.0001,
+        "grad_clip": 2.0,
+        "warmup_frac": 0.1,
+        "optimizer": "adamw",
+        "beta2": 0.99,
+        "eval_every_epochs": 5,
+        "max_wall_seconds": 180.0
+      }
+    },
+    "val_metrics": {
+      "composite_score": 1.92495,
+      "ADE": 2.51438,
+      "FDE": 7.23528,
+      "minADE_6": 1.33552,
+      "minFDE_6": 4.132,
+      "MissRate_2m": 0.49606,
+      "ADE_short": 0.37507,
+      "LonError": 2.00609,
+      "LatError": 0.91964,
+      "ComfortJerk": 98.2617,
+      "num_modes": 6,
+      "split": "val",
+      "split_sha256": "7debcba03768b5b158f710b7ea85b1b82c402553996fd473d5b17c5bfbcc870f",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c",
+      "inference_batch_latency_ms": 6.572
+    },
+    "test_metrics": {
+      "composite_score": 2.0606,
+      "ADE": 2.74577,
+      "FDE": 7.82823,
+      "minADE_6": 1.37543,
+      "minFDE_6": 3.99992,
+      "MissRate_2m": 0.43307,
+      "ADE_short": 0.41781,
+      "LonError": 2.34147,
+      "LatError": 0.7696,
+      "ComfortJerk": 117.496,
+      "num_modes": 6,
+      "split": "test",
+      "split_sha256": "4e2e992f9765f9f86abef3ec5cfb6d2c3fe31b34cf2eef7463224dac7654cbc2",
+      "evaluator_sha256": "3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c"
+    }
+  }
+}
