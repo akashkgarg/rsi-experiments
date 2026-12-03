@@ -75,7 +75,7 @@ To remain agnostic across autonomous vehicles and multi-DoF robot arms, every da
 - **`polylines`** `dict[name -> (pts [B, N, P, D_p], mask [B, N, P])]`: Optional structured multi-entity geometry (e.g., surrounding traffic tracks and HD map lane centerlines).
 - **`images`** `dict[cam -> uint8 [B, T_img, 3, H, W]]`: Arbitrary named cameras (`front`, `front_left`, `front_right`, `top`, `wrist`), kept `uint8` in host RAM and normalized/resized on GPU.
 - **`context`** `dict[key -> Tensor]`: Discrete task/route conditioning (e.g., Waymo driving intent `0..3` or LIBERO spatial task ID `0..9`).
-- **`coord_space`**: `"se2_planar"` (2D translation + yaw equivariant scenes) or `"ndof"` (arbitrary \(N\)-DoF joint/Cartesian spaces with per-dimension z-score state normalization and selective joint-residual anchoring).
+- **`coord_space`**: `"se2_planar"` (2D translation + yaw equivariant scenes) or `"ndof"` (arbitrary $N$-DoF joint/Cartesian spaces with per-dimension z-score state normalization and selective joint-residual anchoring).
 
 ---
 
@@ -93,10 +93,14 @@ Autonomous code-editing agents can inadvertently (or adversarially) overfit test
    - Rather than trusting metrics self-reported by the training subprocess, `RSICampaignOrchestrator` re-scores saved `val_predictions.npz` and `test_predictions.npz` out-of-process via `evaluate_prediction_file()`, which verifies the SHA-256 digest of `val.npz` and `test.npz` on disk prior to scoring.
 3. **Coordinate-Frame Equivalence & Multi-Metric Scoring**:
    - Any internal coordinate transformation (ego centering, SE(2) heading rotation, polynomial basis projection, bicycle/integrator rollout) is inverted back to native dataset physical units before saving predictions.
-   - **Top-1 Execution Metrics** (selecting \(k_1^* = \arg\max_k \pi_k\)): `ADE`, `FDE`, `ADE_short` (first \(1/3\) horizon), `LonError`, `LatError`, and `ComfortJerk` (\(\|\Delta^3 \hat{p} / \Delta t^3\|_2\), measuring physical smoothness).
-   - **Multimodal Coverage Metrics** (capped at \(K \le 6\) modes): `minADE_6`, `minFDE_6`, and `MissRate_2m`.
-   - **Primary Selection Objective**:
-     $$\text{composite\_score} = 0.5 \cdot \text{ADE} + 0.5 \cdot \text{minADE}_6$$
+   - **Top-1 Execution Metrics** (selecting $k_{1}^{\star} = \arg\max_{k} \pi_{k}$): `ADE`, `FDE`, `ADE_short` (first 1/3 horizon), `LonError`, `LatError`, and `ComfortJerk` ($\lVert \Delta^{3} \hat{p} / \Delta t^{3} \rVert_{2}$, measuring physical smoothness).
+   - **Multimodal Coverage Metrics** (capped at $K \le 6$ modes): `minADE_6`, `minFDE_6`, and `MissRate_2m`.
+   - **Primary Selection Objective** (`composite_score`):
+
+     ```math
+     \mathrm{CompositeScore} = 0.5 \cdot \mathrm{ADE} + 0.5 \cdot \mathrm{minADE}_{6}
+     ```
+
      Weighting calibrated top-1 `ADE` equally with oracle `minADE_6` rewards genuine multimodal coverage while penalizing uncalibrated mode scatter.
 4. **Closed-Loop Physics Verification (`AlohaTransferCube-v0`)**:
    - For simulated manipulation, `rsi_action/eval/aloha_mujoco_eval.py` rolls out trained checkpoints closed-loop in headless EGL MuJoCo 3.8 across 20 unseen object-spawn seeds (`seed=1000..1019`), measuring staged physical task progression: Cube Contact (`>=1`), Cube Lift (`>=2`), Bimanual Handoff Contact (`>=3`), and Full Mid-Air Cube Transfer (`==4`).
@@ -110,8 +114,8 @@ Instead of unstructured random search, each campaign executes **Wave 0** (analyt
 | Wave | Axis | Search & Code-Synthesis Scope |
 |---:|---|---|
 | **Wave 1** | **Input Representation** (`input_repr.py` + `custom_modules.py`) | Coordinate canonicalization (`ego_se2_align`, joint-residual anchoring `ego_center_origin`), finite-difference velocity/acceleration, multi-scale sinusoidal Fourier features, VectorNet polyline encodings, multi-camera selection (`front_only`, `wrist_only`, `surround_3cam`, `panoramic_concat`), noise/SE(2) augmentations, and agent-authored `custom_input_transform`. |
-| **Wave 2** | **Model Architecture** (`architecture.py` + `custom_modules.py`) | Residual MLP, Dilated Temporal ConvNet (`temporal_conv`), GRU Seq2Seq (`gru_seq`), hierarchical `SubgraphPointNet` + Transformer (`pointnet_transformer`), Perceiver latent Cross-Attention (`perceiver_cross_attn`), pretrained `ResNet-18` / `ConvNeXt-Tiny` spatial-coordinate stems, `FiLM` conditioning, plus \(\ge 2\) open-ended agent-synthesized `CustomBackbone` PyTorch classes. |
-| **Wave 3** | **Output Parameterization & Loss** (`output_param.py`) | Direct waypoints (`direct_xy`), cumulative velocity integration (`delta_xy`), differentiable physical rollouts (`kinematic_bicycle` on vehicles / bounded 2nd-order damped joint-acceleration integrator on \(N\)-DoF arms), orthogonal Chebyshev polynomial basis (`chebyshev_basis`), \(K=6\) Winner-Takes-All multimodal queries (`multimodal_wta`), and Conditional Flow Matching (`flow_matching` via midpoint ODE integration in Chebyshev space). |
+| **Wave 2** | **Model Architecture** (`architecture.py` + `custom_modules.py`) | Residual MLP, Dilated Temporal ConvNet (`temporal_conv`), GRU Seq2Seq (`gru_seq`), hierarchical `SubgraphPointNet` + Transformer (`pointnet_transformer`), Perceiver latent Cross-Attention (`perceiver_cross_attn`), pretrained `ResNet-18` / `ConvNeXt-Tiny` spatial-coordinate stems, `FiLM` conditioning, plus ≥ 2 open-ended agent-synthesized `CustomBackbone` PyTorch classes. |
+| **Wave 3** | **Output Parameterization & Loss** (`output_param.py`) | Direct waypoints (`direct_xy`), cumulative velocity integration (`delta_xy`), differentiable physical rollouts (`kinematic_bicycle` on vehicles / bounded 2nd-order damped joint-acceleration integrator on *N*-DoF arms), orthogonal Chebyshev polynomial basis (`chebyshev_basis`), *K*=6 Winner-Takes-All multimodal queries (`multimodal_wta`), and Conditional Flow Matching (`flow_matching` via midpoint ODE integration in Chebyshev space). |
 | **Wave 4** | **Compound Synthesis & Hyperparameters** | Cross-branch synthesis combining compatible winning discoveries from Waves 1–3 alongside learning-rate, batch-size, Chebyshev degree, mode-classification weight, and velocity/acceleration/endpoint auxiliary loss sweeps. |
 
 ---
@@ -122,10 +126,10 @@ Instead of unstructured random search, each campaign executes **Wave 0** (analyt
 
 | Benchmark | Modalities & Action Horizon | W0 Naive Baseline (Test Composite / minADE@6) | RSI Champion (Test Composite / minADE@6) | Relative Gain (minADE@6) | Physical Smoothness (`ComfortJerk`) | Winning Policy Recipe Discovered |
 |---|---|---:|---:|---:|---:|---|
-| **Waymo Open Motion** ([Report](reports/waymo_motion/REPORT.md)) | 32 Agents + 128 HD Lanes \(\rightarrow\) `60x2` (6.0s @ 10Hz) | `3.591m` / `3.591m` | **`2.061m`** / **`1.375m`** | **`-61.7%`** | `504.2` \(\rightarrow\) **`117.5 m/s³`** (`4.3x` smoother) | SE(2) align + custom physics/map features + FiLM + `K=6` WTA Chebyshev-8 |
-| **Waymo E2E Driving** ([Report](reports/waymo_e2e/REPORT.md)) | 3 Surround RGB + Ego Kin + Intent \(\rightarrow\) `20x2` (5.0s @ 4Hz) | `2.564m` / `2.564m` | **`1.524m`** / **`0.924m`** | **`-63.9%`** | `25.8` \(\rightarrow\) **`8.7 m/s³`** (`3.0x` smoother) | Fourier kinematics + Front RGB + FiLM route intent + `K=6` WTA Chebyshev-10 |
-| **ALOHA 14-DoF Bimanual** ([Report](reports/aloha_transfer_cube/REPORT.md)) | Overhead RGB + 14-D Joints \(\rightarrow\) `50x14` (1.0s @ 50Hz) | `0.271 rad` / `0.271 rad` *(15% MuJoCo Lift)* | **`0.209 rad`** / **`0.209 rad`** *(50% Lift in W3; Stage-4 Transfer in W4)* | **`-23.0%`** *(+3.3x Sim Lift)* | `28,327` \(\rightarrow\) **`1,806 rad/s³`** (`15.7x` smoother) | Joint-residual + custom gripper-phase + ResNet-18 FiLM + TCN + Chebyshev-6 |
-| **LIBERO 7-DoF Spatial** ([Report](reports/libero_spatial/REPORT.md)) | Workspace & Wrist RGB + 8-D EEF + 10 Tasks \(\rightarrow\) `16x7` (1.6s @ 10Hz) | `0.472` / `0.472` | **`0.388`** / **`0.356`** | **`-24.5%`** | `339.1` \(\rightarrow\) **`152.0`** (`2.2x` smoother in W4) | Custom wrist-phase + Pretrained Wrist ResNet-18 + FiLM 10-task + `K=6` WTA |
+| **Waymo Open Motion** ([Report](reports/waymo_motion/REPORT.md)) | 32 Agents + 128 HD Lanes → `60x2` (6.0s @ 10Hz) | `3.591m` / `3.591m` | **`2.061m`** / **`1.375m`** | **`-61.7%`** | `504.2` → **`117.5 m/s³`** (`4.3x` smoother) | SE(2) align + custom physics/map features + FiLM + `K=6` WTA Chebyshev-8 |
+| **Waymo E2E Driving** ([Report](reports/waymo_e2e/REPORT.md)) | 3 Surround RGB + Ego Kin + Intent → `20x2` (5.0s @ 4Hz) | `2.564m` / `2.564m` | **`1.524m`** / **`0.924m`** | **`-63.9%`** | `25.8` → **`8.7 m/s³`** (`3.0x` smoother) | Fourier kinematics + Front RGB + FiLM route intent + `K=6` WTA Chebyshev-10 |
+| **ALOHA 14-DoF Bimanual** ([Report](reports/aloha_transfer_cube/REPORT.md)) | Overhead RGB + 14-D Joints → `50x14` (1.0s @ 50Hz) | `0.271 rad` / `0.271 rad` *(15% MuJoCo Lift)* | **`0.209 rad`** / **`0.209 rad`** *(50% Lift in W3; Stage-4 Transfer in W4)* | **`-23.0%`** *(+3.3x Sim Lift)* | `28,327` → **`1,806 rad/s³`** (`15.7x` smoother) | Joint-residual + custom gripper-phase + ResNet-18 FiLM + TCN + Chebyshev-6 |
+| **LIBERO 7-DoF Spatial** ([Report](reports/libero_spatial/REPORT.md)) | Workspace & Wrist RGB + 8-D EEF + 10 Tasks → `16x7` (1.6s @ 10Hz) | `0.472` / `0.472` | **`0.388`** / **`0.356`** | **`-24.5%`** | `339.1` → **`152.0`** (`2.2x` smoother in W4) | Custom wrist-phase + Pretrained Wrist ResNet-18 + FiLM 10-task + `K=6` WTA |
 
 ### Ablation Frontier & Held-Out Rollout Galleries
 
@@ -237,7 +241,7 @@ MUJOCO_GL=egl .venv/bin/rsi-action videos
 
 ### Robot Manipulation Action Chunking, Basis Compression & Flow Policies
 9. **Zhao et al., *Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware (ACT & ALOHA)* ([arXiv:2304.13705](https://arxiv.org/abs/2304.13705), RSS 2023)**: Introduces multi-step **Action Chunking** and the 14-DoF bimanual `AlohaTransferCube` benchmark (`lerobot_manipulator.py`, `aloha_mujoco_eval.py`), and characterizes proprioceptive causal confusion between open-loop validation loss and closed-loop rollout reactivity — a phenomenon directly reproduced and quantified in our ALOHA Wave 3 vs. Wave 4 MuJoCo experiments.
-10. **Chi et al., *Diffusion Policy: Visuomotor Policy Learning via Action Diffusion* ([arXiv:2303.04137](https://arxiv.org/abs/2303.04137), RSS 2023)**, **Lipman et al., *Flow Matching for Generative Modeling* ([arXiv:2210.02747](https://arxiv.org/abs/2210.02747), ICLR 2023)**, & **Black et al., *\(\pi_0\): A Vision-Language-Action Flow Model for General Robot Control* ([arXiv:2410.24164](https://arxiv.org/abs/2410.24164), 2024)**: Basis for our Conditional Flow Matching policy head integrating a learned continuous velocity field over multi-step action chunks (`flow_matching` in `output_param.py`).
+10. **Chi et al., *Diffusion Policy: Visuomotor Policy Learning via Action Diffusion* ([arXiv:2303.04137](https://arxiv.org/abs/2303.04137), RSS 2023)**, **Lipman et al., *Flow Matching for Generative Modeling* ([arXiv:2210.02747](https://arxiv.org/abs/2210.02747), ICLR 2023)**, & **Black et al., *π₀: A Vision-Language-Action Flow Model for General Robot Control* ([arXiv:2410.24164](https://arxiv.org/abs/2410.24164), 2024)**: Basis for our Conditional Flow Matching policy head integrating a learned continuous velocity field over multi-step action chunks (`flow_matching` in `output_param.py`).
 11. **Pertsch et al., *FAST: Efficient Action Tokenization for Vision-Language-Action Models* ([arXiv:2501.09747](https://arxiv.org/abs/2501.09747), 2025)**: Motivates low-dimensional spectral/orthogonal basis compression of smooth robot action chunks — realized continuously in `rsi-action` via orthogonal **Chebyshev polynomial heads** (`chebyshev_basis`), which reduced 3rd-derivative jerk by `4.3x–15.7x` while improving accuracy.
 12. **Liu et al., *LIBERO: Benchmarking Knowledge Transfer for Lifelong Robot Learning* ([arXiv:2306.03310](https://arxiv.org/abs/2306.03310), NeurIPS 2023)** & **Cadene et al., *LeRobot* ([GitHub: huggingface/lerobot](https://github.com/huggingface/lerobot), 2024)**: Source of the multi-task dual-camera 7-DoF Franka spatial manipulation benchmark and standardized robot dataset format (`lerobot_manipulator.py`).
 
