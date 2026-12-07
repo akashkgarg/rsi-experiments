@@ -178,7 +178,7 @@ rsi-experiment/
 │   └── train.py                           # bf16 mixed-precision trainer with cosine warmup & latency profiling
 ├── reports/                               # Generated campaign leaderboards, plots, configs, and 1080p MP4s
 └── tests/
-    └── test_framework.py                  # 17 unit & GPU forward/backward + anti-tamper integrity tests
+    └── test_framework.py                  # 18 unit & GPU forward/backward + anti-tamper integrity tests
 ```
 
 ---
@@ -190,6 +190,22 @@ rsi-experiment/
 uv venv .venv --python 3.12
 uv pip install --python .venv/bin/python -e .
 ```
+
+### LLM Provider Configuration
+Configure any single LLM backend before launching a campaign (`rsi_action/harness/llm.py`):
+```bash
+# Option A: OpenAI (default model: gpt-4o, override via RSI_LLM_MODEL)
+export OPENAI_API_KEY="sk-..."
+
+# Option B: Anthropic Messages API (default model: claude-sonnet-4-6)
+export ANTHROPIC_API_KEY="sk-ant-..."
+
+# Option C: Any OpenAI-compatible endpoint (OpenRouter, vLLM, Ollama, LiteLLM, etc.)
+export RSI_LLM_BASE_URL="https://openrouter.ai/api/v1"   # or http://localhost:8000/v1
+export RSI_LLM_API_KEY="..."                             # optional for local unauthenticated servers
+export RSI_LLM_MODEL="anthropic/claude-sonnet-4-6"
+```
+*(If no HTTP API variables are set, `LLMClient` optionally falls back to a locally authenticated `claude` or `agent` CLI on `PATH`, configurable via `RSI_LLM_CLI` / `RSI_CLI_MODEL`.)*
 
 ### 1. Ingest & Profile Any Supported or Custom Dataset
 ```bash

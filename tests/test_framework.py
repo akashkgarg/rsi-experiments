@@ -10,7 +10,7 @@ import torch
 
 from rsi_action.data.schema import CanonicalActionDataset
 from rsi_action.eval.evaluator import evaluate_prediction_file, evaluate_predictions
-from rsi_action.harness.llm import extract_json_object
+from rsi_action.harness.llm import LLMClient, extract_json_object
 from rsi_action.harness.worktree import WorktreeManager
 from workspace_template.train import ActionPolicyModel
 
@@ -22,6 +22,53 @@ def test_extract_json_object():
     raw = "Here is the plan:\n```json\n{\"proposals\": [{\"slug\": \"test_1\"}]}\n```\nDone."
     parsed = extract_json_object(raw)
     assert parsed["proposals"][0]["slug"] == "test_1"
+
+
+def test_llm_client_provider_resolution(monkeypatch: pytest.MonkeyPatch):
+    for key in (
+        "RSI_LLM_PROVIDER",
+        "RSI_LLM_MODEL",
+        "RSI_LLM_BASE_URL",
+        "RSI_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    # No env vars -> HTTP config is None
+    assert LLMClient()._resolve_http_config() is None
+
+    # Anthropic API key auto-selects Anthropic messages endpoint
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    assert LLMClient()._resolve_http_config() == (
+        "anthropic",
+        "https://api.anthropic.com/v1",
+        "sk-ant-test",
+        "claude-sonnet-4-6",
+    )
+
+    # OpenAI API key selects OpenAI endpoint
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
+    assert LLMClient()._resolve_http_config() == (
+        "openai",
+        "https://api.openai.com/v1",
+        "sk-openai-test",
+        "gpt-4o",
+    )
+
+    # Custom OpenAI-compatible local server works even without an API key
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv("RSI_LLM_BASE_URL", "http://localhost:8000/v1/")
+    monkeypatch.setenv("RSI_LLM_MODEL", "qwen2.5-coder-32b")
+    assert LLMClient()._resolve_http_config() == (
+        "openai",
+        "http://localhost:8000/v1",
+        None,
+        "qwen2.5-coder-32b",
+    )
 
 
 def test_evaluator_metrics_and_tamper_guard(tmp_path: Path):
