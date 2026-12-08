@@ -1,8 +1,19 @@
-# RSI-Action: Autonomous Policy Discovery & Multi-Axis Ablation Framework for Action Prediction
+# RSI-Action: Automated experiments for action prediction
 
-`rsi-action` is a dataset-agnostic **Recursive Self-Improvement (RSI)** research harness that ingests continuous action-prediction datasets — spanning **autonomous driving** and **multi-DoF robot manipulation** — automatically profiles their modalities and physical dynamics, and runs multi-wave parallel hypothesis generation, PyTorch synthesis, training, self-repair, and scientific critique across **8x NVIDIA H200 GPUs**.
+`rsi-action` takes aligned observations and future trajectories or robot commands, trains several PyTorch models, and selects one by validation score. A campaign produces a checkpoint, configuration, and evaluation report for that dataset. The driving benchmarks predict trajectories; only the ALOHA manipulation benchmark also tests the policy in closed-loop simulation.
 
-Across **4 distinct benchmarks** and **136 isolated GPU experiments** (`0` unrecovered crashes, `0` evaluation tamper events), `rsi-action` autonomously reduced held-out error by **17.8%–63.9%**, cut physical actuator/trajectory jerk by **3.0x–16.0x**, and improved closed-loop MuJoCo manipulation contact/lift rates by **3.3x–4.0x** over naive neural baselines.
+Across four benchmarks, the validation-selected models had **17.8%–42.6% lower held-out composite prediction error** than their respective Wave 0 neural baselines. On ALOHA, the selected model lifted the cube in **5 of 20** simulator trials versus **3 of 20** for the baseline. Both completed **1 of 20** transfers. See the [per-benchmark results](#5-benchmark-results) for the distinction between prediction error and task success.
+
+### Try it: prepare and profile one dataset
+From a checkout with `uv` installed, run:
+
+```bash
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python -e .
+.venv/bin/rsi-action prepare-data --dataset aloha_transfer_cube --cache-dir data/aloha_transfer_cube
+```
+
+This downloads the demonstrations and writes `data/aloha_transfer_cube/dataset_profile.json`. No LLM credentials are needed until you [launch a campaign](#7-quickstart--cli-reference). To inspect a completed run without installing anything, open the [ALOHA report](reports/aloha_transfer_cube/REPORT.md).
 
 ---
 
@@ -11,10 +22,11 @@ Across **4 distinct benchmarks** and **136 isolated GPU experiments** (`0` unrec
 2. [How It Works: End-to-End Architecture](#2-how-it-works-end-to-end-architecture)
 3. [Evaluation Methodology & Anti-Tamper Guardrails](#3-evaluation-methodology--anti-tamper-guardrails)
 4. [The 4-Wave Structured Ablation & Code-Synthesis Loop](#4-the-4-wave-structured-ablation--code-synthesis-loop)
-5. [Empirical Results Across Driving & Manipulation (136 H200 Trials)](#5-empirical-results-across-driving--manipulation-136-h200-trials)
+5. [Benchmark Results](#5-benchmark-results)
 6. [Repository Layout](#6-repository-layout)
 7. [Quickstart & CLI Reference](#7-quickstart--cli-reference)
 8. [Published Work & Scientific Foundations](#8-published-work--scientific-foundations)
+9. [Next Steps & Roadmap](#9-next-steps--roadmap)
 
 ---
 
@@ -42,7 +54,7 @@ Raw Dataset (Waymo TFRecord/PKL, LeRobot Parquet+RGB, or Custom .npz/.parquet)
 │ 1. Canonical Data Ingestion & Auto-Profiler (`rsi_action/data/`)           │
 │    • Standardized `CanonicalActionBatch` (state_seq, polylines, images,    │
 │      discrete/continuous context, initial kinematics, action masks)        │
-│    • Strict episode/segment-disjoint Train / Val / Test splits             │
+│    • Train / val / test splits (grouping depends on the dataset adapter)  │
 │    • Emits `dataset_profile.json` + SHA-256 digests of `val.npz`/`test.npz`│
 └───────────────────────────────────────┬────────────────────────────────────┘
                                         │
@@ -50,10 +62,10 @@ Raw Dataset (Waymo TFRecord/PKL, LeRobot Parquet+RGB, or Custom .npz/.parquet)
 ┌────────────────────────────────────────────────────────────────────────────┐
 │ 2. Multi-Agent RSI Orchestrator (`rsi_action/harness/`)                    │
 │    • Wave 0: Zero-parameter kinematic hold + Naive Neural Baseline         │
-│    • Planner Agent   -> proposes 8 controlled parallel hypotheses per wave │
+│    • Planner Agent   -> proposes experiments for the next wave            │
 │    • Implementer     -> synthesizes custom PyTorch transforms/backbones    │
 │    • WorktreeManager -> isolates every trial on its own git branch/worktree│
-│    • H200GpuScheduler-> executes 8 concurrent bf16 training runs on H200s  │
+│    • GPU scheduler   -> runs trials in parallel on available devices       │
 │    • Repair Agent    -> diagnoses tracebacks & patches code (<=2 retries)  │
 │    • Critic Agent    -> analyzes locked `val` metrics & updates frontier   │
 └───────────────────────────────────────┬────────────────────────────────────┘
@@ -62,54 +74,36 @@ Raw Dataset (Waymo TFRecord/PKL, LeRobot Parquet+RGB, or Custom .npz/.parquet)
 ┌────────────────────────────────────────────────────────────────────────────┐
 │ 3. Locked Out-of-Process Evaluation & Reporting (`rsi_action/eval/`)       │
 │    • Verifies SHA-256 of `evaluator.py` & ground-truth `.npz` splits       │
-│    • Blind `test` holdout (never exposed to Planner or Critic prompts)     │
+│    • Test metrics reported separately from validation-based selection     │
 │    • Optional closed-loop MuJoCo physics evaluation (`AlohaTransferCube`)  │
-│    • Generates `REPORT.md`, frontier plots, rollout galleries & 1080p MP4s │
+│    • Generates `REPORT.md`, frontier plots and prediction galleries       │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Unified Canonical Batch Contract (`CanonicalActionBatch`)
 To remain agnostic across autonomous vehicles and multi-DoF robot arms, every dataset adapter maps raw logs into a single tensor contract (`rsi_action/data/schema.py`):
-- **`actions`** `[B, T_fut, D_act]` & **`action_mask`** `[B, T_fut]`: Future continuous action trajectory or robot action chunk (e.g., `(60, 2)` planar vehicle meters, `(50, 14)` bimanual joint + gripper radians, or `(16, 7)` 6-DoF end-effector deltas + gripper).
+- **`actions`** `[B, T_fut, D_act]` & **`action_mask`** `[B, T_fut]`: Future trajectory or command sequence (e.g., `(60, 2)` vehicle positions in meters, `(50, 14)` arm joint targets in radians plus normalized gripper commands, or `(16, 7)` end-effector deltas plus a gripper command).
 - **`state_seq`** `[B, T_past, D_state]`: Proprioceptive or kinematic state history.
 - **`polylines`** `dict[name -> (pts [B, N, P, D_p], mask [B, N, P])]`: Optional structured multi-entity geometry (e.g., surrounding traffic tracks and HD map lane centerlines).
 - **`images`** `dict[cam -> uint8 [B, T_img, 3, H, W]]`: Arbitrary named cameras (`front`, `front_left`, `front_right`, `top`, `wrist`), kept `uint8` in host RAM and normalized/resized on GPU.
 - **`context`** `dict[key -> Tensor]`: Discrete task/route conditioning (e.g., Waymo driving intent `0..3` or LIBERO spatial task ID `0..9`).
-- **`coord_space`**: `"se2_planar"` (2D translation + yaw equivariant scenes) or `"ndof"` (arbitrary $N$-DoF joint/Cartesian spaces with per-dimension z-score state normalization and selective joint-residual anchoring).
+- **Dataset metadata** (separate from the batch): `coord_space` selects `se2_planar` for planar trajectories or `ndof` for fixed-width joint/Cartesian commands. The robot adapters supply state normalization and command anchors appropriate to each dataset.
 
 ---
 
 ## 3. Evaluation Methodology & Anti-Tamper Guardrails
 
-Autonomous code-editing agents can inadvertently (or adversarially) overfit test sets or alter metric code unless evaluation is strictly isolated:
+**Selection and reporting.** Models fit `train.npz`. The trainer selects checkpoints and the harness ranks experiments by validation composite score. The trainer also reads and scores the available test split for each trial; test metrics are reported, not used to select the winner or passed to the planner or critic. SHA-256 checks verify the worktree evaluator and split files, and the orchestrator re-scores saved predictions outside the training process. These are integrity checks, not access controls.
 
-1. **Three-Way Episode/Segment-Disjoint Splits with Blind Test Holdout**:
-   - Models train exclusively on `train.npz`.
-   - Early-stopping checkpoint selection (`train.py`) and cross-wave hypothesis selection (`agents.py` / `orchestrator.py`) inspect **only `val.npz`**.
-   - `ledger.format_history_for_agent()` never exposes `test_metrics` to the Planner or Critic LLM prompts; `test.npz` is evaluated purely out-of-loop to measure true generalization.
-   - Multi-frame datasets (`waymo_e2e`, `aloha_transfer_cube`, `libero_spatial`) split **by driving shard or demonstration `episode_index`** so temporally adjacent frames never leak across `train`, `val`, and `test`.
-2. **Two-Layer Cryptographic SHA-256 Verification**:
-   - Before and after every trial, `WorktreeManager.verify_worktree_integrity()` verifies that `rsi_action/eval/evaluator.py` inside the trial's git worktree matches the root digest (`3061125d6f7dee40adde0aa8fe761ebad848c97292f91ec5552f155da893570c`) and restricts code edits strictly to `workspace_template/`.
-   - Rather than trusting metrics self-reported by the training subprocess, `RSICampaignOrchestrator` re-scores saved `val_predictions.npz` and `test_predictions.npz` out-of-process via `evaluate_prediction_file()`, which verifies the SHA-256 digest of `val.npz` and `test.npz` on disk prior to scoring.
-3. **Coordinate-Frame Equivalence & Multi-Metric Scoring**:
-   - Any internal coordinate transformation (ego centering, SE(2) heading rotation, polynomial basis projection, bicycle/integrator rollout) is inverted back to native dataset physical units before saving predictions.
-   - **Top-1 Execution Metrics** (selecting $k_{1}^{\star} = \arg\max_{k} \pi_{k}$): `ADE`, `FDE`, `ADE_short` (first 1/3 horizon), `LonError`, `LatError`, and `ComfortJerk` ($\lVert \Delta^{3} \hat{p} / \Delta t^{3} \rVert_{2}$, measuring physical smoothness).
-   - **Multimodal Coverage Metrics** (capped at $K \le 6$ modes): `minADE_6`, `minFDE_6`, and `MissRate_2m`.
-   - **Primary Selection Objective** (`composite_score`):
+**What is held out?** ALOHA and LIBERO split by demonstration episode; Waymo E2E uses separate shards. Waymo Motion shuffles preprocessed samples, and the generic raw importer shuffles rows. For custom logs with overlapping windows, split by session or episode *before* windowing and supply a pre-split canonical cache.
 
-     ```math
-     \mathrm{CompositeScore} = 0.5 \cdot \mathrm{ADE} + 0.5 \cdot \mathrm{minADE}_{6}
-     ```
-
-     Weighting calibrated top-1 `ADE` equally with oracle `minADE_6` rewards genuine multimodal coverage while penalizing uncalibrated mode scatter.
-4. **Closed-Loop Physics Verification (`AlohaTransferCube-v0`)**:
-   - For simulated manipulation, `rsi_action/eval/aloha_mujoco_eval.py` rolls out trained checkpoints closed-loop in headless EGL MuJoCo 3.8 across 20 unseen object-spawn seeds (`seed=1000..1019`), measuring staged physical task progression: Cube Contact (`>=1`), Cube Lift (`>=2`), Bimanual Handoff Contact (`>=3`), and Full Mid-Air Cube Transfer (`==4`).
+**What is scored?** Top-1 average displacement error (`ADE`) is the mean distance from the recorded target for the model's highest-ranked prediction. Oracle `minADE_6` takes the closest of up to six predictions *after seeing the target*; it measures coverage, not the action a controller would choose. The selection score is their average: `composite_score = (ADE + minADE_6) / 2`. For a single prediction all three are equal. `ComfortJerk` measures third differences of the top-1 predicted sequence divided by the cubed timestep, not measured actuator motion. See the [evaluator](rsi_action/eval/evaluator.py) for endpoint and other secondary metrics.
 
 ---
 
 ## 4. The 4-Wave Structured Ablation & Code-Synthesis Loop
 
-Instead of unstructured random search, each campaign executes **Wave 0** (analytical zero-order/constant-velocity anchor + naive neural baseline) followed by **4 controlled parallel waves** (8 concurrent H200 trials per wave):
+The four reported campaigns each evaluated an analytical baseline, a Wave 0 neural baseline, and eight proposals in each of four waves: **132 neural training runs plus four analytical baselines** in total. The runs used eight H200 GPUs. The CLI defaults to four waves and six proposals per wave; concurrency depends on available GPUs.
 
 | Wave | Axis | Search & Code-Synthesis Scope |
 |---:|---|---|
@@ -120,16 +114,33 @@ Instead of unstructured random search, each campaign executes **Wave 0** (analyt
 
 ---
 
-## 5. Empirical Results Across Driving & Manipulation (136 H200 Trials)
+## 5. Benchmark Results
 
-### Summary Table (Held-Out Locked Test Split)
+### Open-loop prediction: held-out test split
 
-| Benchmark | Modalities & Action Horizon | W0 Naive Baseline (Test Composite / minADE@6) | RSI Champion (Test Composite / minADE@6) | Relative Gain (minADE@6) | Physical Smoothness (`ComfortJerk`) | Winning Policy Recipe Discovered |
-|---|---|---:|---:|---:|---:|---|
-| **Waymo Open Motion** ([Report](reports/waymo_motion/REPORT.md)) | 32 Agents + 128 HD Lanes → `60x2` (6.0s @ 10Hz) | `3.591m` / `3.591m` | **`2.061m`** / **`1.375m`** | **`-61.7%`** | `504.2` → **`117.5 m/s³`** (`4.3x` smoother) | SE(2) align + custom physics/map features + FiLM + `K=6` WTA Chebyshev-8 |
-| **Waymo E2E Driving** ([Report](reports/waymo_e2e/REPORT.md)) | 3 Surround RGB + Ego Kin + Intent → `20x2` (5.0s @ 4Hz) | `2.564m` / `2.564m` | **`1.524m`** / **`0.924m`** | **`-63.9%`** | `25.8` → **`8.7 m/s³`** (`3.0x` smoother) | Fourier kinematics + Front RGB + FiLM route intent + `K=6` WTA Chebyshev-10 |
-| **ALOHA 14-DoF Bimanual** ([Report](reports/aloha_transfer_cube/REPORT.md)) | Overhead RGB + 14-D Joints → `50x14` (1.0s @ 50Hz) | `0.271 rad` / `0.271 rad` *(15% MuJoCo Lift)* | **`0.209 rad`** / **`0.209 rad`** *(50% Lift in W3; Stage-4 Transfer in W4)* | **`-23.0%`** *(+3.3x Sim Lift)* | `28,327` → **`1,806 rad/s³`** (`15.7x` smoother) | Joint-residual + custom gripper-phase + ResNet-18 FiLM + TCN + Chebyshev-6 |
-| **LIBERO 7-DoF Spatial** ([Report](reports/libero_spatial/REPORT.md)) | Workspace & Wrist RGB + 8-D EEF + 10 Tasks → `16x7` (1.6s @ 10Hz) | `0.472` / `0.472` | **`0.388`** / **`0.356`** | **`-24.5%`** | `339.1` → **`152.0`** (`2.2x` smoother in W4) | Custom wrist-phase + Pretrained Wrist ResNet-18 + FiLM 10-task + `K=6` WTA |
+Each row compares the Wave 0 neural baseline with the **same validation-selected model** across all columns. Arrows mean baseline → selected; percentages are error reductions relative to that baseline. The links give exact values in `neural_baseline.test_metrics` and `champion.test_metrics`.
+
+| Benchmark | Composite error | Composite reduction | Top-1 ADE reduction | Oracle minADE@6 reduction | Predicted-sequence `ComfortJerk` |
+|---|---:|---:|---:|---:|---:|
+| [Waymo Motion](reports/waymo_motion/summary.json) | 3.591 → 2.061 | 42.6% | 23.5% | 61.7% | 504.2 → 117.5 |
+| [Waymo E2E](reports/waymo_e2e/summary.json) | 2.563 → 1.524 | 40.6% | 17.2% | 63.9% | 25.8 → 8.7 |
+| [ALOHA Transfer Cube](reports/aloha_transfer_cube/summary.json) | 0.271 → 0.209 | 23.0% | 23.0% | 23.0% | 28,327.3 → 1,806.3 |
+| [LIBERO-Spatial](reports/libero_spatial/summary.json) | 0.472 → 0.388 | 17.8% | 11.0% | 24.5% | 242.1 → 320.2 |
+
+Compare absolute values **within** a row: Waymo predicts positions in meters; ALOHA combines joint angles with gripper commands; LIBERO predicts normalized end-effector deltas and a gripper command. On LIBERO the selected model was more accurate but **less smooth** than the baseline. The [LIBERO report](reports/libero_spatial/REPORT.md) also describes a smoother Wave 4 alternative; it is not the selected model.
+
+### Closed-loop task outcomes: ALOHA only
+
+The [saved MuJoCo evaluation](reports/aloha_transfer_cube/closed_loop_eval.json) used the same 20 object-spawn seeds per model, replanning every 35 steps. Counts are episodes that reached each stage, not additional independent trials.
+
+| Model | Touched cube | Lifted cube | Handoff contact | Completed transfer |
+|---|---:|---:|---:|---:|
+| Wave 0 neural baseline | 3/20 | 3/20 | 1/20 | 1/20 |
+| Wave 2 ResNet-18 + FiLM | 12/20 | 4/20 | 0/20 | 0/20 |
+| Wave 3 multimodal Chebyshev | 12/20 | 10/20 | 0/20 | 0/20 |
+| Wave 4 temporal convolution + Chebyshev (selected) | 8/20 | 5/20 | 1/20 | 1/20 |
+
+The Wave 3 model lifted most often but never completed the transfer. The selected model improved offline prediction error and completed the same number of transfers as the baseline. These rollouts do not establish why the models differed.
 
 ### Ablation Frontier & Held-Out Rollout Galleries
 
@@ -176,6 +187,7 @@ rsi-experiment/
 │   ├── output_param.py                    # Direct, Delta, Bicycle/2nd-Order, Chebyshev, WTA, Flow Matching
 │   ├── custom_modules.py                  # Open-ended hook for agent-synthesized PyTorch transforms & backbones
 │   └── train.py                           # bf16 mixed-precision trainer with cosine warmup & latency profiling
+├── NEXT_STEPS.md                          # Roadmap: generalizability, MCAP ingestion, policy augmentation & data-gap discovery
 ├── reports/                               # Generated campaign leaderboards, plots, configs, and 1080p MP4s
 └── tests/
     └── test_framework.py                  # 18 unit & GPU forward/backward + anti-tamper integrity tests
@@ -185,11 +197,7 @@ rsi-experiment/
 
 ## 7. Quickstart & CLI Reference
 
-### Environment Setup
-```bash
-uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python -e .
-```
+For installation and a first dataset, start with the [profiling example](#try-it-prepare-and-profile-one-dataset).
 
 ### LLM Provider Configuration
 Configure any single LLM backend before launching a campaign (`rsi_action/harness/llm.py`):
@@ -217,11 +225,16 @@ export RSI_LLM_MODEL="anthropic/claude-sonnet-4-6"
 .venv/bin/rsi-action prepare-data --dataset aloha_transfer_cube --cache-dir data/aloha_transfer_cube
 .venv/bin/rsi-action prepare-data --dataset libero_spatial --cache-dir data/libero_spatial
 
-# Custom dataset folder (.npz or .parquet with `actions` [N, T, D] + optional `state_seq`, `img_*`, `poly_*`)
+# Custom, already aligned samples: NPZ file(s) or one Parquet file
 .venv/bin/rsi-action prepare-data --dataset custom --source /path/to/raw_data --cache-dir data/my_robot
 ```
 
+For custom input, `actions` has shape `[samples, future steps, action dimensions]`. Actions alone can be profiled, but Wave 0 also needs `ego_pos0` and `ego_vel0` in the cache. The raw importer derives these from the first two state features when `state_seq` has at least two timesteps and two features; this assumes planar positions. For a robot, provide a canonical cache with `coord_space: ndof`, the correct timestep, and anchors in the robot's action coordinates. The generic importer currently uses only the first table in a folder of Parquet files. Raw MCAP ingestion is [proposed work](NEXT_STEPS.md), not a supported input.
+
 ### 2. Launch an Autonomous Multi-Wave RSI Campaign
+
+Run from a Git checkout. Campaign startup and the worktree integrity test can stage and commit pending changes to the current branch; use a clean checkout if you have unrelated edits.
+
 ```bash
 .venv/bin/rsi-action campaign \
   --data-dir data/aloha_transfer_cube \
@@ -231,11 +244,15 @@ export RSI_LLM_MODEL="anthropic/claude-sonnet-4-6"
   --timeout 300
 ```
 
-### 3. Render 1080p Progression Videos & Run Integrity Tests
+### 3. Inspect outputs and run tests
+
+Look in `reports/<campaign-name>/` for `REPORT.md`, `summary.json`, `champion_config.yaml`, and the generated `champion_policy.pt`. Weights and intermediate run artifacts are not tracked in Git.
+
 ```bash
-MUJOCO_GL=egl .venv/bin/rsi-action videos
 .venv/bin/pytest -v
 ```
+
+The [showcase videos](#1-showcase-videos--visual-reports) are already in the repository. `MUJOCO_GL=egl .venv/bin/rsi-action videos` regenerates them only when the caches and original, specifically named run artifacts for **all four** showcase campaigns are present. It is not a rendering command for a new single campaign.
 
 ---
 
@@ -244,23 +261,33 @@ MUJOCO_GL=egl .venv/bin/rsi-action videos
 `rsi-action` synthesizes ideas from four active research threads across automated ML discovery, autonomous driving motion forecasting, visuomotor robot learning, and geometric/generative sequence modeling:
 
 ### Automated ML Research & Code-Space Evolution
-1. **Karpathy, *autoresearch* ([GitHub: karpathy/autoresearch](https://github.com/karpathy/autoresearch), 2025)**: Introduced the lightweight paradigm of pairing an agent-editable training script with a fixed wall-clock budget and an immutable validation evaluator, tracking keep/discard decisions via git history. `rsi-action` extends this pattern to **multi-GPU wave parallelism**, **cryptographic split + code SHA-256 verification**, **separate validation selection vs. blind held-out test reporting**, and **domain-general continuous action spaces**.
+1. **Karpathy, *autoresearch* ([GitHub: karpathy/autoresearch](https://github.com/karpathy/autoresearch), 2026)**: Pairs an agent-editable training script with a fixed time budget and validation metric. RSI-Action uses parallel trials, evaluator and split integrity checks, validation selection, and separate test reporting.
 2. **Lu et al., *The AI Scientist: Towards Fully Automated Open-Ended Scientific Discovery* ([arXiv:2408.06292](https://arxiv.org/abs/2408.06292), 2024)** & **Yamada et al., *The AI Scientist-v2* ([arXiv:2504.08066](https://arxiv.org/abs/2504.08066), 2025)**: Inspired our separation of **Planner**, **Implementer**, and **Scientific Critic** roles (`rsi_action/harness/agents.py`) as well as automated empirical report synthesis (`reporter.py`).
 3. **Jiang et al., *AIDE: AI-Driven Exploration in the Space of Code* ([arXiv:2502.13138](https://arxiv.org/abs/2502.13138), 2025)**: Informed tree-structured git-branch inheritance (`parent_exp_id` in `WorktreeManager`) and automated traceback-driven code repair (`repair_failed_trial`).
 
 ### Autonomous Driving Representations & Multimodal Trajectory Prediction
-4. **Ettinger et al., *Large Scale Interactive Motion Forecasting for Autonomous Driving: The Waymo Open Motion Dataset* ([arXiv:2104.10133](https://arxiv.org/abs/2104.10133), ICCV 2021)**: Defines our standardized `minADE@6`, `minFDE@6`, and `MissRate@2m` multimodal metrics (`evaluator.py`) and multi-agent + HD map scene structure (`waymo_motion.py`).
+4. **Ettinger et al., *Large Scale Interactive Motion Forecasting for Autonomous Driving: The Waymo Open Motion Dataset* ([arXiv:2104.10133](https://arxiv.org/abs/2104.10133), ICCV 2021)**: Motivates the agent and map inputs and best-of-six trajectory metrics. The reported numbers use this repository's evaluator and splits, not the official challenge leaderboard.
 5. **Waymo Open Dataset End-to-End Driving Challenge (WOD-E2E, 2025)**: Motivates our multi-camera surround vision + past ego kinematics + discrete route-intent formulation (`waymo_e2e.py`).
 6. **Gao et al., *VectorNet: Encoding HD Maps and Agent Dynamics from Vectorized Representation* ([arXiv:2005.04259](https://arxiv.org/abs/2005.04259), CVPR 2020)** & **Qi et al., *PointNet* ([arXiv:1612.00593](https://arxiv.org/abs/1612.00593), CVPR 2017)**: Basis for vectorized polyline displacements (`point_vectors` in `input_repr.py`) and the two-stage `SubgraphPointNet` + global Transformer encoder (`architecture.py`).
 7. **Cui et al., *Multimodal Trajectory Predictions for Autonomous Driving using Deep Convolutional Networks (MTP)* ([arXiv:1809.10732](https://arxiv.org/abs/1809.10732), ICRA 2019)** & **Shi et al., *Motion Transformer (MTR)* ([arXiv:2209.13508](https://arxiv.org/abs/2209.13508), NeurIPS 2022)**: Basis for ego-centric SE(2) coordinate canonicalization (`ego_se2_align`), learnable intention mode queries (`mode_queries`), and Winner-Takes-All regression + mode classification (`multimodal_wta` in `output_param.py`).
-8. **Cui et al., *Deep Kinematic Models for Kinematically Feasible Vehicle Trajectory Predictions (DKM)* ([arXiv:1908.00021](https://arxiv.org/abs/1908.00021), ICRA 2020)**: Basis for our differentiable kinematic bicycle rollout head predicting bounded acceleration and curvature (`kinematic_bicycle` in `output_param.py`).
+8. **Cui et al., *Deep Kinematic Models for Kinematically Feasible Vehicle Trajectory Predictions (DKM)* ([arXiv:1908.00219](https://arxiv.org/abs/1908.00219), ICRA 2020)**: Basis for our differentiable kinematic bicycle rollout head predicting bounded acceleration and curvature (`kinematic_bicycle` in `output_param.py`).
 
 ### Robot Manipulation Action Chunking, Basis Compression & Flow Policies
-9. **Zhao et al., *Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware (ACT & ALOHA)* ([arXiv:2304.13705](https://arxiv.org/abs/2304.13705), RSS 2023)**: Introduces multi-step **Action Chunking** and the 14-DoF bimanual `AlohaTransferCube` benchmark (`lerobot_manipulator.py`, `aloha_mujoco_eval.py`), and characterizes proprioceptive causal confusion between open-loop validation loss and closed-loop rollout reactivity — a phenomenon directly reproduced and quantified in our ALOHA Wave 3 vs. Wave 4 MuJoCo experiments.
+9. **Zhao et al., *Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware (ACT & ALOHA)* ([arXiv:2304.13705](https://arxiv.org/abs/2304.13705), RSS 2023)**: Source for action chunking and the ALOHA bimanual manipulation setup used in our simulator evaluation.
 10. **Chi et al., *Diffusion Policy: Visuomotor Policy Learning via Action Diffusion* ([arXiv:2303.04137](https://arxiv.org/abs/2303.04137), RSS 2023)**, **Lipman et al., *Flow Matching for Generative Modeling* ([arXiv:2210.02747](https://arxiv.org/abs/2210.02747), ICLR 2023)**, & **Black et al., *π₀: A Vision-Language-Action Flow Model for General Robot Control* ([arXiv:2410.24164](https://arxiv.org/abs/2410.24164), 2024)**: Basis for our Conditional Flow Matching policy head integrating a learned continuous velocity field over multi-step action chunks (`flow_matching` in `output_param.py`).
-11. **Pertsch et al., *FAST: Efficient Action Tokenization for Vision-Language-Action Models* ([arXiv:2501.09747](https://arxiv.org/abs/2501.09747), 2025)**: Motivates low-dimensional spectral/orthogonal basis compression of smooth robot action chunks — realized continuously in `rsi-action` via orthogonal **Chebyshev polynomial heads** (`chebyshev_basis`), which reduced 3rd-derivative jerk by `4.3x–15.7x` while improving accuracy.
+11. **Pertsch et al., *FAST: Efficient Action Tokenization for Vision-Language-Action Models* ([arXiv:2501.09747](https://arxiv.org/abs/2501.09747), 2025)**: Uses a discrete cosine transform to compress action sequences. RSI-Action explores a related idea by predicting continuous Chebyshev coefficients rather than discrete tokens.
 12. **Liu et al., *LIBERO: Benchmarking Knowledge Transfer for Lifelong Robot Learning* ([arXiv:2306.03310](https://arxiv.org/abs/2306.03310), NeurIPS 2023)** & **Cadene et al., *LeRobot* ([GitHub: huggingface/lerobot](https://github.com/huggingface/lerobot), 2024)**: Source of the multi-task dual-camera 7-DoF Franka spatial manipulation benchmark and standardized robot dataset format (`lerobot_manipulator.py`).
 
 ### Conditioning & Multimodal Fusion Primitives
 13. **Perez et al., *FiLM: Visual Reasoning with a General Conditioning Layer* ([arXiv:1709.07871](https://arxiv.org/abs/1709.07871), AAAI 2018)**: Used for conditioning visual and trajectory backbones on discrete route intent / task IDs and ego speed (`FiLMLayer` in `architecture.py`).
 14. **Jaegle et al., *Perceiver IO* ([arXiv:2107.14795](https://arxiv.org/abs/2107.14795), ICLR 2022)** & **Tancik et al., *Fourier Features Let Networks Learn High Frequency Functions in Low Dimensional Domains* ([arXiv:2006.10739](https://arxiv.org/abs/2006.10739), NeurIPS 2020)**: Basis for latent cross-attention bottlenecks (`perceiver_cross_attn`) and multi-scale sinusoidal coordinate encodings (`build_fourier_features`).
+
+---
+
+## 9. Next Steps & Roadmap
+
+See [`NEXT_STEPS.md`](NEXT_STEPS.md) for four proposed experiments:
+1. Vary cube position independently of arm state to test what predicts closed-loop success.
+2. Train and evaluate an offline candidate from one robot's MCAP demonstrations with known command labels.
+3. Compare a frozen base policy with the same policy plus a learned correction, measuring task success and command smoothness separately.
+4. Compare targeted demonstrations with an equal-sized random addition before attributing failures to a data gap.
