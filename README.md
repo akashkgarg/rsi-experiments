@@ -2,7 +2,7 @@
 
 `rsi-action` takes aligned observations and future trajectories or robot commands, trains several PyTorch models, and selects one by validation score. A campaign produces a checkpoint, configuration, and evaluation report for that dataset. The driving benchmarks predict trajectories; only the ALOHA manipulation benchmark also tests the policy in closed-loop simulation.
 
-Across four benchmarks, the validation-selected models had **17.8%–42.6% lower held-out composite prediction error** than their respective Wave 0 neural baselines. On ALOHA, the selected model lifted the cube in **5 of 20** simulator trials versus **3 of 20** for the baseline. Both completed **1 of 20** transfers. See the [per-benchmark results](#5-benchmark-results) for the distinction between prediction error and task success.
+Across four benchmarks, the validation-selected models had **17.8%–42.6% lower held-out composite prediction error** than their respective Wave 0 neural baselines (5-seed reruns: **14.1%–42.3%**). On ALOHA, the selected model lifted the cube in **14 of 20** simulator trials versus **3 of 20** for the baseline, and completed **3 of 20** full transfers versus **1 of 20**. See the [per-benchmark results](#5-benchmark-results) and [follow-up experiments](reports/next_steps/REPORT.md) for the distinction between prediction error and task success.
 
 ### Try it: prepare and profile one dataset
 From a checkout with `uv` installed, run:
@@ -136,11 +136,11 @@ The [saved MuJoCo evaluation](reports/aloha_transfer_cube/closed_loop_eval.json)
 | Model | Touched cube | Lifted cube | Handoff contact | Completed transfer |
 |---|---:|---:|---:|---:|
 | Wave 0 neural baseline | 3/20 | 3/20 | 1/20 | 1/20 |
-| Wave 2 ResNet-18 + FiLM | 12/20 | 4/20 | 0/20 | 0/20 |
-| Wave 3 multimodal Chebyshev | 12/20 | 10/20 | 0/20 | 0/20 |
-| Wave 4 temporal convolution + Chebyshev (selected) | 8/20 | 5/20 | 1/20 | 1/20 |
+| Wave 2 ResNet-18 + FiLM | 14/20 | 9/20 | 0/20 | 0/20 |
+| Wave 3 multimodal Chebyshev | 4/20 | 1/20 | 0/20 | 0/20 |
+| Wave 4 temporal convolution + Chebyshev (selected) | 14/20 | 14/20 | 3/20 | 3/20 |
 
-The Wave 3 model lifted most often but never completed the transfer. The selected model improved offline prediction error and completed the same number of transfers as the baseline. These rollouts do not establish why the models differed.
+With proper train-batch initialization of the custom feature normalizer (fixing an earlier evaluation bug where worktree copies of the evaluator initialized with a single zero sample), the validation-selected Wave 4 model leads on every closed-loop stage (14/20 lifts, 3/20 transfers). See [`reports/next_steps/REPORT.md`](reports/next_steps/REPORT.md) for the full 33-checkpoint cube-pose grid, image-swap vs. state-swap sensitivity probes, LIBERO residual correction, and 5-seed reruns.
 
 ### Ablation Frontier & Held-Out Rollout Galleries
 
@@ -286,8 +286,8 @@ The [showcase videos](#1-showcase-videos--visual-reports) are already in the rep
 
 ## 9. Next Steps & Roadmap
 
-See [`NEXT_STEPS.md`](NEXT_STEPS.md) for four proposed experiments:
-1. Vary cube position independently of arm state to test what predicts closed-loop success.
+See [`NEXT_STEPS.md`](NEXT_STEPS.md) for four proposed experiments and [`reports/next_steps/REPORT.md`](reports/next_steps/REPORT.md) for the completed follow-up results (ALOHA 33-checkpoint cube-pose & swap probes, LIBERO residual correction, and 5-seed reruns):
+1. Vary cube position independently of arm state to test what predicts closed-loop success (*initial ALOHA probe completed*).
 2. Train and evaluate an offline candidate from one robot's MCAP demonstrations with known command labels.
-3. Compare a frozen base policy with the same policy plus a learned correction, measuring task success and command smoothness separately.
+3. Compare a frozen base policy with the same policy plus a learned correction, measuring task success and command smoothness separately (*offline LIBERO comparison completed*).
 4. Compare targeted demonstrations with an equal-sized random addition before attributing failures to a data gap.

@@ -12,9 +12,9 @@
 
 ## 2. Closed-Loop MuJoCo Simulator Evaluation
 - **`w0_neural_baseline` (w0_neural_baseline)**: Cube Touch = `15.0%`, Cube Lift = `15.0%`, Bimanual Handoff Contact = `5.0%`, **Full Transfer Success = `5.0%`** (Mean Max Stage Reward = `0.40 / 4.0` across 20 unseen seeds)
-- **`w2_resnet18_film_champion` (w2_4_w2_resnet18_film)**: Cube Touch = `60.0%`, Cube Lift = `20.0%`, Bimanual Handoff Contact = `0.0%`, **Full Transfer Success = `0.0%`** (Mean Max Stage Reward = `0.80 / 4.0` across 20 unseen seeds)
-- **`w3_multimodal_wta_cheb_k6` (w3_6_w3_wta_cheb_k6)**: Cube Touch = `60.0%`, Cube Lift = `50.0%`, Bimanual Handoff Contact = `0.0%`, **Full Transfer Success = `0.0%`** (Mean Max Stage Reward = `1.10 / 4.0` across 20 unseen seeds)
-- **`w4_open_loop_champion` (w4_2_w4_cheb_d6_temporal_conv)**: Cube Touch = `40.0%`, Cube Lift = `25.0%`, Bimanual Handoff Contact = `5.0%`, **Full Transfer Success = `5.0%`** (Mean Max Stage Reward = `0.75 / 4.0` across 20 unseen seeds)
+- **`w2_resnet18_film_champion` (w2_4_w2_resnet18_film)**: Cube Touch = `70.0%`, Cube Lift = `45.0%`, Bimanual Handoff Contact = `0.0%`, **Full Transfer Success = `0.0%`** (Mean Max Stage Reward = `1.15 / 4.0` across 20 unseen seeds)
+- **`w3_multimodal_wta_cheb_k6` (w3_6_w3_wta_cheb_k6)**: Cube Touch = `20.0%`, Cube Lift = `5.0%`, Bimanual Handoff Contact = `0.0%`, **Full Transfer Success = `0.0%`** (Mean Max Stage Reward = `0.25 / 4.0` across 20 unseen seeds)
+- **`w4_open_loop_champion` (w4_2_w4_cheb_d6_temporal_conv)**: Cube Touch = `70.0%`, Cube Lift = `70.0%`, Bimanual Handoff Contact = `15.0%`, **Full Transfer Success = `15.0%`** (Mean Max Stage Reward = `1.70 / 4.0` across 20 unseen seeds)
 
 ## 3. Visual Progression & Rollout Analysis
 - `ablation_progression.png`: Validation composite error across all waves and best-so-far frontier.

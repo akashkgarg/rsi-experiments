@@ -233,6 +233,7 @@ def run_campaign_closed_loop_eval(
     champion_exp_id: str,
     num_episodes: int = 20,
     gpu_id: int = 0,
+    replan_every: int = 25,
 ) -> dict[str, Any]:
     """Evaluate baseline & champion checkpoints inside isolated subprocesses honoring worktree custom code."""
     meta_path = data_dir / "metadata.json"
@@ -244,6 +245,8 @@ def run_campaign_closed_loop_eval(
     else:
         targets[0] = ("agentic_champion", champion_exp_id, True)
 
+    eval_script = Path(__file__).resolve()
+
     for label, exp_id, save_strip in targets:
         ckpt = run_dir / "artifacts" / exp_id / "best_model.pt"
         wt = run_dir / "worktrees" / exp_id
@@ -254,19 +257,22 @@ def run_campaign_closed_loop_eval(
 
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+        env["MUJOCO_EGL_DEVICE_ID"] = str(gpu_id)
         env["MUJOCO_GL"] = "egl"
-        env["PYTHONPATH"] = str(wt) if wt.exists() else str(repo_root)
+        # Put worktree first so its custom workspace_template is imported, while running the current evaluator script.
+        env["PYTHONPATH"] = f"{wt}{os.pathsep}{repo_root}" if wt.exists() else str(repo_root)
 
         cmd = [
             sys.executable,
-            "-m",
-            "rsi_action.eval.aloha_mujoco_eval",
+            str(eval_script),
             "--ckpt",
             str(ckpt),
             "--metadata",
             str(meta_path),
             "--num-episodes",
             str(num_episodes),
+            "--replan-every",
+            str(replan_every),
             "--output-json",
             str(out_json),
         ]
@@ -282,7 +288,7 @@ def run_campaign_closed_loop_eval(
         policies_out[label] = res
 
     payload = {
-        "simulator": "gym_aloha/AlohaTransferCube-v0 (MuJoCo 3.8 headless EGL)",
+        "simulator": f"gym_aloha/AlohaTransferCube-v0 (MuJoCo 3.8 headless EGL, replan_every={replan_every})",
         "policies": policies_out,
     }
     report_dir.mkdir(parents=True, exist_ok=True)
